@@ -1,0 +1,146 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="obsidian"] {
+  --orb-bg: #07090d;
+  --orb-panel: #0c1017;
+  --orb-surface: #121824;
+  --orb-surface-2: #182030;
+  --orb-border: rgba(148, 163, 184, 0.13);
+  --orb-border-strong: rgba(148, 163, 184, 0.24);
+  --orb-text: #f1f5f9;
+  --orb-text-muted: #94a3b8;
+  --orb-text-dim: #64748b;
+  --orb-accent: #22d3a7;
+  --orb-accent-2: #38bdf8;
+  --orb-warn: #f59e0b;
+  --orb-crit: #f43f5e;
+  --orb-indigo: #818cf8;
+  --orb-canvas-grid: rgba(148, 163, 184, 0.08);
+}
+
+[data-theme="sapphire"] {
+  --orb-bg: #050a14;
+  --orb-panel: #0a1222;
+  --orb-surface: #101b32;
+  --orb-surface-2: #172542;
+  --orb-border: rgba(125, 179, 255, 0.14);
+  --orb-border-strong: rgba(125, 179, 255, 0.28);
+  --orb-text: #f0f6ff;
+  --orb-text-muted: #93afd6;
+  --orb-text-dim: #5e7aa5;
+  --orb-accent: #38bdf8;
+  --orb-accent-2: #818cf8;
+  --orb-warn: #fbbf24;
+  --orb-crit: #fb7185;
+  --orb-indigo: #a78bfa;
+  --orb-canvas-grid: rgba(56, 189, 248, 0.09);
+}
+
+[data-theme="phosphor"] {
+  --orb-bg: #040806;
+  --orb-panel: #08110c;
+  --orb-surface: #0e1c14;
+  --orb-surface-2: #14281d;
+  --orb-border: rgba(52, 211, 153, 0.16);
+  --orb-border-strong: rgba(52, 211, 153, 0.32);
+  --orb-text: #e6fff3;
+  --orb-text-muted: #7eb89b;
+  --orb-text-dim: #4a7861;
+  --orb-accent: #34d399;
+  --orb-accent-2: #2dd4bf;
+  --orb-warn: #f59e0b;
+  --orb-crit: #f43f5e;
+  --orb-indigo: #6ee7b7;
+  --orb-canvas-grid: rgba(52, 211, 153, 0.1);
+}
+
+[data-theme="daylight"] {
+  --orb-bg: #f1f5f9;
+  --orb-panel: #ffffff;
+  --orb-surface: #f8fafc;
+  --orb-surface-2: #e2e8f0;
+  --orb-border: rgba(15, 23, 42, 0.1);
+  --orb-border-strong: rgba(15, 23, 42, 0.2);
+  --orb-text: #0f172a;
+  --orb-text-muted: #475569;
+  --orb-text-dim: #64748b;
+  --orb-accent: #059669;
+  --orb-accent-2: #0284c7;
+  --orb-warn: #d97706;
+  --orb-crit: #e11d48;
+  --orb-indigo: #4f46e5;
+  --orb-canvas-grid: rgba(15, 23, 42, 0.08);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  background-color: var(--orb-bg);
+  color: var(--orb-text);
+}
+
+body.hud-mode,
+body.hud-mode #root {
+  background: transparent !important;
+}
+
+.font-mono-tabular {
+  font-family: 'Cascadia Code', 'JetBrains Mono', 'Consolas', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Precision thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.38);
+}
+
+@keyframes orb-pulse-ring {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.7;
+  }
+  70% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+.orb-pulse {
+  animation: orb-pulse-ring 2.2s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+}

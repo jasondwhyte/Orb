@@ -1,0 +1,353 @@
+import type { GlobalSummary, HostRecord, ProbeSample, TelemetryTickPayload } from '../../shared/types';
+import type { NativeBridge } from '../nativeBridge';
+import type { OrbDatabase } from '../storage/database';
+import type { AlertEngine } from './alerts';
+import type { ObservatoryManager } from '../discovery/manager';
+import { probeDnsServer, probeHttpTiming, probeTcpConnect } from './probes';
+
+export class MonitorScheduler {
+  private native: NativeBridge;
+  private db: OrbDatabase;
+  private alerts: AlertEngine;
+  private observatory: ObservatoryManager;
+  private onTick: (payload: TelemetryTickPayload) => void;
+
+  private paused = false;
+  private loopTimer: NodeJS.Timeout | null = null;
+  private flushTimer: NodeJS.Timeout | null = null;
+  private pruneTimer: NodeJS.Timeout | null = null;
+
+  private nextRunAt = new Map<string, number>();
+  private inFlight = new Set<string>();
+  private pendingDbSamples: Array<{ hostId: string; sample: ProbeSample }> = [];
+  private pendingUiUpdates = new Map<string, TelemetryTickPayload['hostUpdates'][number]>();
+  private dirtyHosts = new Set<string>();
+
+  constructor(
+    native: NativeBridge,
+    db: OrbDatabase,
+    alerts: AlertEngine,
+    observatory: ObservatoryManager,
+    onTick: (payload: TelemetryTickPayload) => void,
+  ) {
+    this.native = native;
+    this.db = db;
+    this.alerts = alerts;
+    this.observatory = observatory;
+    this.onTick = onTick;
+  }
+
+  public isPaused(): boolean {
+    return this.paused;
+  }
+
+  public setPaused(paused: boolean): boolean {
+    this.paused = paused;
+    this.emitUiFlush(true);
+    return this.paused;
+  }
+
+  public start(): void {
+    if (this.loopTimer) return;
+    // Fast 250ms scheduling tick to support sub-second intervals smoothly
+    this.loopTimer = setInterval(() => void this.scheduleTick(), 250);
+    // Coalesce telemetry updates to renderer & SQLite every 350ms
+    this.flushTimer = setInterval(() => this.emitUiFlush(false), 350);
+    // Prune old time-series samples hourly
+    this.pruneTimer = setInterval(() => {
+      this.db.pruneHistory(this.observatory.getSettings().historyRetentionHours);
+    }, 3600 * 1000);
+  }
+
+  public stop(): void {
+    if (this.loopTimer) clearInterval(this.loopTimer);
+    if (this.flushTimer) clearInterval(this.flushTimer);
+    if (this.pruneTimer) clearInterval(this.pruneTimer);
+    this.loopTimer = null;
+    this.flushTimer = null;
+    this.pruneTimer = null;
+    this.flushDb();
+  }
+
+  public triggerHostNow(hostId: string): void {
+    this.nextRunAt.set(hostId, 0);
+  }
+
+  public getSummary(): GlobalSummary {
+    const hosts = this.observatory.getHosts();
+    const nets = this.observatory.getNetworks();
+    const adapters = this.observatory.getAdapters();
+    const events = this.alerts.getEvents();
+
+    let online = 0;
+    let degraded = 0;
+    let offline = 0;
+    let unknown = 0;
+    let rttSum = 0;
+    let rttCount = 0;
+
+    for (const h of hosts) {
+      if (h.status === 'online') online++;
+      else if (h.status === 'degraded') degraded++;
+      else if (h.status === 'offline') offline++;
+      else unknown++;
+
+      if (h.stats.lastRttMs !== null && (h.status === 'online' || h.status === 'degraded')) {
+        rttSum += h.stats.lastRttMs;
+        rttCount++;
+      }
+    }
+
+    let totalTxBps = 0;
+    let totalRxBps = 0;
+    for (const a of adapters) {
+      if (a.status === 'Up') {
+        totalTxBps += a.txBps || 0;
+        totalRxBps += a.rxBps || 0;
+      }
+    }
+
+    return {
+      totalHosts: hosts.length,
+      onlineHosts: online,
+      degradedHosts: degraded,
+      offlineHosts: offline,
+      unknownHosts: unknown,
+      avgRttMs: rttCount > 0 ? Math.round((rttSum / rttCount) * 100) / 100 : null,
+      activeNetworks: nets.filter((n) => n.enabled).length,
+      activeScans: nets.filter((n) => n.scanStatus === 'scanning').length,
+      totalTxBps: Math.round(totalTxBps),
+      totalRxBps: Math.round(totalRxBps),
+      unacknowledgedAlerts: events.filter((e) => !e.acknowledged && (e.severity === 'warning' || e.severity === 'critical')).length,
+    };
+  }
+
+  private async scheduleTick(): Promise<void> {
+    if (this.paused) return;
+    const now = Date.now();
+    const hosts = this.observatory.getHosts();
+    const enabledNetIds = new Set(this.observatory.getNetworks().filter((n) => n.enabled).map((n) => n.id));
+
+    const dueIcmp: HostRecord[] = [];
+    const dueOther: HostRecord[] = [];
+
+    for (const h of hosts) {
+      if (!h.monitoringEnabled || !enabledNetIds.has(h.networkId)) continue;
+      if (this.inFlight.has(h.id)) continue;
+
+      const due = this.nextRunAt.get(h.id) ?? 0;
+      if (now >= due) {
+        const interval = Math.max(250, h.probe.intervalMs || 3000);
+        // Add tiny stagger on initial run so 40 hosts don't burst at exact same ms
+        this.nextRunAt.set(h.id, now + interval + (due === 0 ? Math.floor(Math.random() * 450) : 0));
+        this.inFlight.add(h.id);
+        if (h.probe.mode === 'icmp') dueIcmp.push(h);
+        else dueOther.push(h);
+      }
+    }
+
+    // Batch all due ICMP probes into a single fast Win32 pingBatch call
+    if (dueIcmp.length > 0) {
+      void this.runIcmpBatch(dueIcmp);
+    }
+
+    // Run due TCP / HTTP / DNS probes concurrently
+    for (const h of dueOther) {
+      void this.runNonIcmpProbe(h);
+    }
+  }
+
+  private async runIcmpBatch(hosts: HostRecord[]): Promise<void> {
+    try {
+      const specs = hosts.map((h) => ({
+        id: h.id,
+        target: h.ip,
+        sourceIp: h.probe.sourceIp || undefined,
+        timeoutMs: h.probe.timeoutMs || 1000,
+        payloadSize: h.probe.payloadSize ?? 32,
+        ttl: h.probe.ttl ?? 128,
+        dontFragment: Boolean(h.probe.dontFragment),
+      }));
+
+      const results = await this.native.pingBatch({
+        targets: specs,
+        concurrency: Math.min(64, specs.length),
+      });
+
+      const byId = new Map(results.map((r) => [r.id || r.target, r]));
+      for (const h of hosts) {
+        const res = byId.get(h.id);
+        const sample: ProbeSample = {
+          t: Date.now(),
+          ok: Boolean(res?.alive),
+          rttMs: res?.alive ? res.rttMs : null,
+          status: res?.status || 'TimedOut',
+          mode: 'icmp',
+        };
+        this.recordSample(h, sample, res?.responderTtl ?? null);
+      }
+    } catch {
+      // ignore transient error
+    } finally {
+      for (const h of hosts) this.inFlight.delete(h.id);
+    }
+  }
+
+  private async runNonIcmpProbe(host: HostRecord): Promise<void> {
+    try {
+      const p = host.probe;
+      let sample: ProbeSample;
+
+      if (p.mode === 'tcp') {
+        const res = await probeTcpConnect(host.ip, p.tcpPort || 443, p.timeoutMs || 1200, p.sourceIp);
+        sample = { t: Date.now(), ok: res.ok, rttMs: res.rttMs, status: res.status, mode: 'tcp' };
+      } else if (p.mode === 'http') {
+        const url = p.httpUrl || `https://${host.ip}`;
+        const res = await probeHttpTiming(url, Math.max(2000, p.timeoutMs || 3500), p.httpExpectedStatus);
+        sample = {
+          t: Date.now(),
+          ok: res.ok,
+          rttMs: res.ok ? res.totalMs : null,
+          status: res.ok ? `HTTP ${res.statusCode}` : res.error || `HTTP ${res.statusCode || 'ERR'}`,
+          mode: 'http',
+          httpStatus: res.statusCode,
+        };
+        if (res.tlsDaysRemaining !== undefined && res.tlsDaysRemaining <= 30) {
+          this.alerts.evaluateDiscoveryEvent(
+            'tls_expiring_days',
+            host,
+            `${url} TLS certificate (${res.tlsSubject || host.ip}) expires in ${res.tlsDaysRemaining} days`,
+            res.tlsDaysRemaining,
+          );
+        }
+      } else {
+        const res = await probeDnsServer(host.ip, p.dnsQueryDomain || 'cloudflare.com', p.dnsRecordType || 'A', p.timeoutMs || 2000);
+        sample = {
+          t: Date.now(),
+          ok: res.ok,
+          rttMs: res.rttMs,
+          status: res.ok ? `DNS OK (${res.answers.length})` : res.error || 'DNSError',
+          mode: 'dns',
+        };
+      }
+
+      this.recordSample(host, sample, null);
+    } catch {
+      // ignore
+    } finally {
+      this.inFlight.delete(host.id);
+    }
+  }
+
+  private recordSample(host: HostRecord, sample: ProbeSample, responderTtl: number | null): void {
+    const prevStatus = host.status;
+    const prevRtt = host.stats.lastRttMs;
+    const settings = this.observatory.getSettings();
+
+    host.recentSamples.push(sample);
+    if (host.recentSamples.length > 180) {
+      host.recentSamples.shift();
+    }
+
+    host.stats.sent += 1;
+    if (sample.ok) {
+      host.stats.received += 1;
+      host.stats.consecutiveSuccesses += 1;
+      host.stats.consecutiveFailures = 0;
+      host.stats.lastSeenAt = sample.t;
+      if (responderTtl !== null) host.stats.lastResponderTtl = responderTtl;
+
+      if (sample.rttMs !== null) {
+        host.stats.lastRttMs = sample.rttMs;
+        host.stats.minRttMs = host.stats.minRttMs === null ? sample.rttMs : Math.min(host.stats.minRttMs, sample.rttMs);
+        host.stats.maxRttMs = host.stats.maxRttMs === null ? sample.rttMs : Math.max(host.stats.maxRttMs, sample.rttMs);
+
+        // RFC 3550 smoothed jitter estimator: J(i) = J(i-1) + (|D| - J(i-1)) / 16
+        if (prevRtt !== null) {
+          const delta = Math.abs(sample.rttMs - prevRtt);
+          host.stats.jitterMs =
+            host.stats.jitterMs === null
+              ? Math.round(delta * 100) / 100
+              : Math.round((host.stats.jitterMs + (delta - host.stats.jitterMs) / 16) * 100) / 100;
+        }
+      }
+    } else {
+      host.stats.lost += 1;
+      host.stats.consecutiveFailures += 1;
+      host.stats.consecutiveSuccesses = 0;
+      host.stats.lastRttMs = null;
+    }
+
+    // Rolling window (last 60 samples) for accurate recent loss % and P95/Avg
+    const window = host.recentSamples.slice(-60);
+    const windowLost = window.filter((s) => !s.ok).length;
+    host.stats.lossPct = Math.round((windowLost / window.length) * 1000) / 10;
+    host.stats.uptimePct = Math.round((host.stats.received / host.stats.sent) * 1000) / 10;
+
+    const validRtts = window.map((s) => s.rttMs).filter((v): v is number => v !== null);
+    if (validRtts.length > 0) {
+      host.stats.avgRttMs = Math.round((validRtts.reduce((a, b) => a + b, 0) / validRtts.length) * 100) / 100;
+      const sorted = [...validRtts].sort((a, b) => a - b);
+      const p95Idx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95));
+      host.stats.p95RttMs = sorted[p95Idx];
+    }
+
+    // Status classification
+    if (host.stats.consecutiveFailures >= Math.max(1, settings.offlineAfterFailures)) {
+      host.status = 'offline';
+    } else if (
+      !sample.ok ||
+      host.stats.lossPct >= settings.degradedLossPct ||
+      (sample.rttMs !== null && sample.rttMs >= settings.degradedRttMs)
+    ) {
+      host.status = 'degraded';
+    } else {
+      host.status = 'online';
+    }
+
+    this.alerts.evaluateHostTelemetry(host, prevStatus);
+
+    this.pendingDbSamples.push({ hostId: host.id, sample });
+    this.dirtyHosts.add(host.id);
+    this.pendingUiUpdates.set(host.id, {
+      id: host.id,
+      status: host.status,
+      stats: { ...host.stats },
+      latestSample: sample,
+    });
+  }
+
+  private emitUiFlush(force: boolean): void {
+    if (this.pendingDbSamples.length >= 25 || (force && this.pendingDbSamples.length > 0)) {
+      this.flushDb();
+    }
+
+    if (!force && this.pendingUiUpdates.size === 0) return;
+
+    const updates = Array.from(this.pendingUiUpdates.values());
+    this.pendingUiUpdates.clear();
+
+    this.onTick({
+      timestamp: Date.now(),
+      paused: this.paused,
+      hostUpdates: updates,
+      summary: this.getSummary(),
+    });
+  }
+
+  private flushDb(): void {
+    if (this.pendingDbSamples.length > 0) {
+      const batch = this.pendingDbSamples.splice(0, this.pendingDbSamples.length);
+      this.db.appendSamples(batch);
+    }
+    // Persist updated host stats periodically
+    if (this.dirtyHosts.size > 0) {
+      const ids = Array.from(this.dirtyHosts).slice(0, 40);
+      for (const id of ids) {
+        this.dirtyHosts.delete(id);
+        const h = this.observatory.getHost(id);
+        if (h) this.db.saveHost(h);
+      }
+    }
+  }
+}

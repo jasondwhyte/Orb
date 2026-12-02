@@ -1,0 +1,357 @@
+import { app, BrowserWindow, Menu, Notification, Tray, nativeImage, screen } from 'electron';
+import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import type { BootstrapState, GlobalSummary } from '../shared/types';
+import { NativeBridge } from './nativeBridge';
+import { OrbDatabase } from './storage/database';
+import { AlertEngine } from './monitoring/alerts';
+import { ObservatoryManager } from './discovery/manager';
+import { MonitorScheduler } from './monitoring/scheduler';
+import { TraceManager } from './monitoring/traceroute';
+import { registerIpcHandlers } from './ipc';
+
+// Single instance lock on Windows
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+}
+
+app.setAppUserModelId('com.analogproblems.orb');
+
+let mainWindow: BrowserWindow | null = null;
+let hudWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+let lastTrayState: 'ok' | 'warn' | 'crit' = 'ok';
+
+let native: NativeBridge;
+let db: OrbDatabase;
+let alerts: AlertEngine;
+let observatory: ObservatoryManager;
+let scheduler: MonitorScheduler;
+let tracer: TraceManager;
+
+function resolveAsset(filename: string): string {
+  const candidates = [
+    process.resourcesPath ? path.join(process.resourcesPath, 'assets', filename) : '',
+    path.resolve(__dirname, '../assets', filename),
+    path.resolve(process.cwd(), 'dist/assets', filename),
+  ].filter(Boolean);
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return candidates[candidates.length - 1];
+}
+
+function getRendererUrl(hash = ''): string {
+  const devUrl = process.env.ORB_DEV_URL;
+  if (devUrl) return `${devUrl}${hash}`;
+  const indexHtml = path.resolve(__dirname, '../renderer/index.html');
+  return `file://${indexHtml.replace(/\\/g, '/')}${hash}`;
+}
+
+function broadcast(channel: string, payload: unknown): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+  if (hudWindow && !hudWindow.isDestroyed()) {
+    hudWindow.webContents.send(channel, payload);
+  }
+}
+
+function getBootstrap(): BootstrapState {
+  return {
+    version: app.getVersion(),
+    hostname: os.hostname(),
+    osVersion: `Windows ${os.release()}`,
+    paused: scheduler.isPaused(),
+    adapters: observatory.getAdapters(),
+    networks: observatory.getNetworks(),
+    hosts: observatory.getHosts(),
+    events: alerts.getEvents(),
+    alertRules: alerts.getRules(),
+    snapshots: observatory.getSnapshots(),
+    settings: observatory.getSettings(),
+    summary: scheduler.getSummary(),
+    tailscaleAvailable: observatory.isTailscaleAvailable(),
+  };
+}
+
+function updateTrayFromSummary(summary: GlobalSummary): void {
+  if (!tray) return;
+  const nextState: 'ok' | 'warn' | 'crit' =
+    summary.offlineHosts > 0 ? 'crit' : summary.degradedHosts > 0 ? 'warn' : 'ok';
+
+  if (nextState !== lastTrayState) {
+    lastTrayState = nextState;
+    const iconFile = nextState === 'crit' ? 'tray-crit.png' : nextState === 'warn' ? 'tray-warn.png' : 'tray-ok.png';
+    const iconPath = resolveAsset(iconFile);
+    if (fs.existsSync(iconPath)) {
+      tray.setImage(nativeImage.createFromPath(iconPath));
+    }
+  }
+
+  const avgTxt = summary.avgRttMs !== null ? `${summary.avgRttMs}ms` : '—';
+  tray.setToolTip(
+    `Orb • ${summary.onlineHosts} online · ${summary.degradedHosts} degraded · ${summary.offlineHosts} offline · Avg ${avgTxt}`,
+  );
+}
+
+function createMainWindow(): BrowserWindow {
+  const iconPath = resolveAsset('orb.ico');
+  const win = new BrowserWindow({
+    width: 1480,
+    height: 920,
+    minWidth: 1100,
+    minHeight: 700,
+    frame: false,
+    backgroundColor: '#07090d',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  win.once('ready-to-show', () => {
+    win.show();
+  });
+
+  win.on('close', (e) => {
+    if (!isQuitting && observatory?.getSettings().minimizeToTray) {
+      e.preventDefault();
+      win.hide();
+    }
+  });
+
+  void win.loadURL(getRendererUrl());
+  return win;
+}
+
+function toggleMiniHud(): boolean {
+  if (hudWindow && !hudWindow.isDestroyed()) {
+    hudWindow.close();
+    hudWindow = null;
+    return false;
+  }
+
+  const display = screen.getPrimaryDisplay();
+  const { width, height } = display.workArea;
+  const hudW = 360;
+  const hudH = 216;
+
+  hudWindow = new BrowserWindow({
+    width: hudW,
+    height: hudH,
+    x: Math.max(16, width - hudW - 20),
+    y: Math.max(16, height - hudH - 20),
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    hasShadow: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  hudWindow.on('closed', () => {
+    hudWindow = null;
+  });
+
+  void hudWindow.loadURL(getRendererUrl('#/hud'));
+  return true;
+}
+
+function setupTray(): void {
+  const iconPath = resolveAsset('tray-ok.png');
+  const icon = fs.existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
+  tray = new Tray(icon);
+  tray.setToolTip('Orb — Multi-Network Telemetry Observatory');
+
+  const buildMenu = () =>
+    Menu.buildFromTemplate([
+      {
+        label: 'Open Orb Observatory',
+        click: () => {
+          if (mainWindow) {
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        },
+      },
+      {
+        label: hudWindow && !hudWindow.isDestroyed() ? 'Close Floating Mini-HUD' : 'Open Floating Mini-HUD',
+        click: () => {
+          toggleMiniHud();
+          tray?.setContextMenu(buildMenu());
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Sweep All Active Networks',
+        click: () => void observatory.scanAllNetworks(),
+      },
+      {
+        label: scheduler.isPaused() ? 'Resume Monitoring' : 'Pause Monitoring',
+        click: () => {
+          scheduler.setPaused(!scheduler.isPaused());
+          tray?.setContextMenu(buildMenu());
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Quit Orb',
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]);
+
+  tray.setContextMenu(buildMenu());
+  tray.on('click', () => {
+    if (mainWindow) {
+      if (mainWindow.isVisible()) mainWindow.focus();
+      else mainWindow.show();
+    }
+  });
+}
+
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+});
+
+app.whenReady().then(async () => {
+  const dataDir = path.join(app.getPath('userData'), 'data');
+  native = new NativeBridge();
+  native.start();
+
+  db = new OrbDatabase(dataDir);
+
+  alerts = new AlertEngine(
+    db,
+    () => observatory.getSettings(),
+    (event, notifyWindows, playSound) => {
+      broadcast('orb:event:new', { event, playSound });
+      if (notifyWindows && Notification.isSupported()) {
+        const iconPath = resolveAsset('orb-256.png');
+        const notif = new Notification({
+          title: `Orb · ${event.title}`,
+          body: event.detail,
+          icon: fs.existsSync(iconPath) ? iconPath : undefined,
+          silent: !playSound,
+        });
+        notif.on('click', () => {
+          if (mainWindow) {
+            mainWindow.show();
+            mainWindow.focus();
+            if (event.hostId) mainWindow.webContents.send('orb:focus:host', event.hostId);
+          }
+        });
+        notif.show();
+      }
+    },
+  );
+
+  observatory = new ObservatoryManager(
+    native,
+    db,
+    alerts,
+    (reason) => {
+      broadcast('orb:state:sync', { reason, state: getBootstrap() });
+    },
+    (net) => {
+      broadcast('orb:scan:progress', net);
+    },
+  );
+
+  scheduler = new MonitorScheduler(native, db, alerts, observatory, (tick) => {
+    broadcast('orb:telemetry:tick', tick);
+    updateTrayFromSummary(tick.summary);
+  });
+
+  tracer = new TraceManager(native, (state) => {
+    broadcast('orb:trace:update', state);
+  });
+
+  registerIpcHandlers({
+    native,
+    db,
+    alerts,
+    observatory,
+    scheduler,
+    tracer,
+    getBootstrap,
+    broadcastState: (reason) => broadcast('orb:state:sync', { reason, state: getBootstrap() }),
+    windowControls: {
+      minimize: () => mainWindow?.minimize(),
+      toggleMaximize: () => {
+        if (!mainWindow) return false;
+        if (mainWindow.isMaximized()) {
+          mainWindow.unmaximize();
+          return false;
+        }
+        mainWindow.maximize();
+        return true;
+      },
+      close: () => {
+        if (observatory.getSettings().minimizeToTray && !isQuitting) {
+          mainWindow?.hide();
+        } else {
+          isQuitting = true;
+          app.quit();
+        }
+      },
+      toggleHud: () => toggleMiniHud(),
+      focusMain: (hostId?: string) => {
+        if (mainWindow) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+          if (hostId) mainWindow.webContents.send('orb:focus:host', hostId);
+        }
+      },
+    },
+  });
+
+  await observatory.initialize();
+  scheduler.start();
+
+  // Stream live NIC throughput counter updates to renderer every 2s
+  setInterval(() => {
+    broadcast('orb:adapters:update', observatory.getAdapters());
+  }, 2000);
+
+  mainWindow = createMainWindow();
+  setupTray();
+});
+
+app.on('before-quit', () => {
+  isQuitting = true;
+  tracer?.stopAll();
+  scheduler?.stop();
+  observatory?.stop();
+  native?.stop();
+  db?.close();
+});
+
+app.on('window-all-closed', () => {
+  if (!observatory?.getSettings().minimizeToTray || isQuitting) {
+    app.quit();
+  }
+});

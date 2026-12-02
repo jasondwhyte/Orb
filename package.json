@@ -1,0 +1,76 @@
+{
+  "name": "orb-network-observatory",
+  "version": "1.0.0",
+  "description": "Orb — Modern Windows Multi-Network Ping, Discovery & Spatial Telemetry Observatory",
+  "author": "analogproblems",
+  "private": true,
+  "main": "dist/main/index.js",
+  "scripts": {
+    "build:native": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-native.ps1",
+    "build:icons": "node scripts/build-icons.mjs",
+    "build:main": "tsc -p tsconfig.node.json",
+    "build:renderer": "vite build",
+    "build": "pnpm run build:native && pnpm run build:icons && pnpm run build:main && pnpm run build:renderer",
+    "dev:renderer": "vite --port 5173 --strictPort",
+    "dev": "pnpm run build:native && pnpm run build:icons && pnpm run build:main && concurrently -k \"pnpm run dev:renderer\" \"wait-on http://127.0.0.1:5173 && cross-env ORB_DEV_URL=http://127.0.0.1:5173 electron .\"",
+    "start": "pnpm run build && electron .",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "test": "pnpm run build:native && vitest run",
+    "package:dir": "pnpm run build && electron-builder --win --dir"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.4",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "electron": "^35.2.1",
+    "electron-builder": "^26.0.12",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.3",
+    "vitest": "^3.1.2",
+    "wait-on": "^8.0.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron",
+      "esbuild"
+    ]
+  },
+  "build": {
+    "appId": "com.analogproblems.orb",
+    "productName": "Orb",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "dist/native/OrbEngine.exe",
+        "to": "native/OrbEngine.exe"
+      },
+      {
+        "from": "dist/assets",
+        "to": "assets"
+      }
+    ],
+    "win": {
+      "target": [
+        "portable",
+        "dir"
+      ],
+      "icon": "dist/assets/orb.ico"
+    }
+  }
+}

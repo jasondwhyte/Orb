@@ -1,0 +1,1083 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+namespace Orb.Native
+{
+    public static class Program
+    {
+        private static readonly object StdoutLock = new object();
+        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+        private static readonly Dictionary<string, NicCounterSample> LastNicSamples = new Dictionary<string, NicCounterSample>();
+        private static readonly object NicLock = new object();
+        private static readonly DateTime StartUtc = DateTime.UtcNow;
+
+        private class NicCounterSample
+        {
+            public long BytesSent;
+            public long BytesReceived;
+            public long TimestampTicks;
+        }
+
+        // Win32 IP_OPTION_INFORMATION (64-bit native layout, 16 bytes)
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IP_OPTION_INFORMATION
+        {
+            public byte Ttl;
+            public byte Tos;
+            public byte Flags;
+            public byte OptionsSize;
+            public IntPtr OptionsData;
+        }
+
+        // Win32 ICMP_ECHO_REPLY (64-bit native layout, 40 bytes)
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ICMP_ECHO_REPLY
+        {
+            public uint Address;
+            public uint Status;
+            public uint RoundTripTime;
+            public ushort DataSize;
+            public ushort Reserved;
+            public IntPtr Data;
+            public IP_OPTION_INFORMATION Options;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MIB_IPNETROW
+        {
+            public uint dwIndex;
+            public uint dwPhysAddrLen;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 8)]
+            public byte[] bPhysAddr;
+            public uint dwAddr;
+            public uint dwType;
+        }
+
+        [DllImport("iphlpapi.dll", SetLastError = true)]
+        private static extern IntPtr IcmpCreateFile();
+
+        [DllImport("iphlpapi.dll", SetLastError = true)]
+        private static extern bool IcmpCloseHandle(IntPtr icmpHandle);
+
+        [DllImport("iphlpapi.dll", SetLastError = true)]
+        private static extern uint IcmpSendEcho2Ex(
+            IntPtr icmpHandle,
+            IntPtr eventHandle,
+            IntPtr apcRoutine,
+            IntPtr apcContext,
+            uint sourceAddress,
+            uint destinationAddress,
+            byte[] requestData,
+            ushort requestSize,
+            ref IP_OPTION_INFORMATION requestOptions,
+            IntPtr replyBuffer,
+            uint replySize,
+            uint timeout);
+
+        [DllImport("iphlpapi.dll", SetLastError = true)]
+        private static extern uint IcmpSendEcho(
+            IntPtr icmpHandle,
+            uint destinationAddress,
+            byte[] requestData,
+            ushort requestSize,
+            ref IP_OPTION_INFORMATION requestOptions,
+            IntPtr replyBuffer,
+            uint replySize,
+            uint timeout);
+
+        [DllImport("iphlpapi.dll", ExactSpelling = true)]
+        private static extern int SendARP(uint destIp, uint srcIp, byte[] pMacAddr, ref uint phyAddrLen);
+
+        [DllImport("iphlpapi.dll", SetLastError = true)]
+        private static extern int GetIpNetTable(IntPtr pIpNetTable, ref int pdwSize, bool bOrder);
+
+        private const byte IP_FLAG_DF = 0x02;
+
+        public static int Main(string[] args)
+        {
+            Console.InputEncoding = new UTF8Encoding(false);
+            Console.OutputEncoding = new UTF8Encoding(false);
+
+            // Warm up thread pool for snappy parallel subnet sweeps
+            ThreadPool.SetMinThreads(128, 128);
+
+            // One-shot CLI mode for quick diagnostics / smoke tests
+            if (args != null && args.Length > 0 && args[0] == "--once")
+            {
+                string input = args.Length > 1 ? args[1] : "{\"id\":\"1\",\"cmd\":\"health\"}";
+                var resp = HandleRequestLine(input);
+                WriteJson(resp);
+                return 0;
+            }
+
+            // Persistent JSON-RPC over stdin/stdout with graceful drain on EOF
+            var inFlight = new CountdownEvent(1);
+            string line;
+            while ((line = Console.ReadLine()) != null)
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                string captured = line;
+                inFlight.AddCount();
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        var response = HandleRequestLine(captured);
+                        WriteJson(response);
+                    }
+                    finally
+                    {
+                        inFlight.Signal();
+                    }
+                });
+            }
+
+            inFlight.Signal();
+            inFlight.Wait(15000);
+            inFlight.Dispose();
+            return 0;
+        }
+
+        private static void WriteJson(Dictionary<string, object> payload)
+        {
+            string serialized = Json.Serialize(payload);
+            lock (StdoutLock)
+            {
+                Console.Out.WriteLine(serialized);
+                Console.Out.Flush();
+            }
+        }
+
+        private static Dictionary<string, object> HandleRequestLine(string line)
+        {
+            string id = "";
+            try
+            {
+                if (line != null) line = line.Trim('\uFEFF', ' ', '\t', '\r', '\n');
+                var req = Json.Deserialize<Dictionary<string, object>>(line);
+                if (req == null)
+                {
+                    return MakeError(id, "Empty request");
+                }
+                id = GetString(req, "id", "");
+                string cmd = GetString(req, "cmd", "");
+                Dictionary<string, object> p = null;
+                if (req.ContainsKey("params") && req["params"] is Dictionary<string, object>)
+                {
+                    p = (Dictionary<string, object>)req["params"];
+                }
+                else
+                {
+                    p = new Dictionary<string, object>();
+                }
+
+                object result;
+                switch (cmd)
+                {
+                    case "health":
+                        result = CmdHealth();
+                        break;
+                    case "interfaces":
+                        result = CmdInterfaces();
+                        break;
+                    case "arpTable":
+                        result = CmdArpTable();
+                        break;
+                    case "ping":
+                        result = CmdPing(p);
+                        break;
+                    case "pingBatch":
+                        result = CmdPingBatch(p);
+                        break;
+                    case "arpSweep":
+                        result = CmdArpSweep(p);
+                        break;
+                    case "traceStep":
+                        result = CmdTraceStep(p);
+                        break;
+                    case "pathMtu":
+                        result = CmdPathMtu(p);
+                        break;
+                    default:
+                        return MakeError(id, "Unknown command: " + cmd);
+                }
+
+                return new Dictionary<string, object>
+                {
+                    { "id", id },
+                    { "ok", true },
+                    { "result", result }
+                };
+            }
+            catch (Exception ex)
+            {
+                return MakeError(id, ex.Message);
+            }
+        }
+
+        private static Dictionary<string, object> MakeError(string id, string error)
+        {
+            return new Dictionary<string, object>
+            {
+                { "id", id },
+                { "ok", false },
+                { "error", error }
+            };
+        }
+
+        private static Dictionary<string, object> CmdHealth()
+        {
+            return new Dictionary<string, object>
+            {
+                { "version", "1.0.0" },
+                { "pid", Process.GetCurrentProcess().Id },
+                { "hostname", Environment.MachineName },
+                { "os", Environment.OSVersion.VersionString },
+                { "is64Bit", Environment.Is64BitProcess },
+                { "uptimeMs", (long)(DateTime.UtcNow - StartUtc).TotalMilliseconds }
+            };
+        }
+
+        private static List<Dictionary<string, object>> CmdInterfaces()
+        {
+            var list = new List<Dictionary<string, object>>();
+            long nowTicks = Stopwatch.GetTimestamp();
+            double freq = (double)Stopwatch.Frequency;
+
+            var nics = NetworkInterface.GetAllNetworkInterfaces();
+            foreach (var nic in nics)
+            {
+                try
+                {
+                    if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+
+                    var props = nic.GetIPProperties();
+                    var ipv4List = new List<Dictionary<string, object>>();
+                    var ipv6List = new List<string>();
+                    int mtu = 1500;
+                    int ifIndex = -1;
+
+                    try
+                    {
+                        var v4Props = props.GetIPv4Properties();
+                        if (v4Props != null)
+                        {
+                            mtu = v4Props.Mtu;
+                            ifIndex = v4Props.Index;
+                        }
+                    }
+                    catch { }
+
+                    foreach (var ua in props.UnicastAddresses)
+                    {
+                        if (ua.Address.AddressFamily == AddressFamily.InterNetwork)
+                        {
+                            string addrStr = ua.Address.ToString();
+                            string maskStr = ua.IPv4Mask != null ? ua.IPv4Mask.ToString() : "255.255.255.0";
+                            int prefix = MaskToPrefixLength(ua.IPv4Mask);
+                            string netAddr = ComputeNetworkAddress(ua.Address, ua.IPv4Mask);
+                            string bcastAddr = ComputeBroadcastAddress(ua.Address, ua.IPv4Mask);
+                            ipv4List.Add(new Dictionary<string, object>
+                            {
+                                { "address", addrStr },
+                                { "mask", maskStr },
+                                { "prefixLength", prefix },
+                                { "cidr", netAddr + "/" + prefix },
+                                { "networkAddress", netAddr },
+                                { "broadcastAddress", bcastAddr }
+                            });
+                        }
+                        else if (ua.Address.AddressFamily == AddressFamily.InterNetworkV6)
+                        {
+                            ipv6List.Add(ua.Address.ToString());
+                        }
+                    }
+
+                    var gateways = new List<string>();
+                    foreach (var gw in props.GatewayAddresses)
+                    {
+                        if (gw.Address != null && gw.Address.AddressFamily == AddressFamily.InterNetwork)
+                        {
+                            string g = gw.Address.ToString();
+                            if (g != "0.0.0.0") gateways.Add(g);
+                        }
+                    }
+
+                    var dnsList = new List<string>();
+                    foreach (var dns in props.DnsAddresses)
+                    {
+                        if (dns.AddressFamily == AddressFamily.InterNetwork)
+                        {
+                            dnsList.Add(dns.ToString());
+                        }
+                    }
+
+                    long bytesSent = 0;
+                    long bytesRecv = 0;
+                    long pktsSent = 0;
+                    long pktsRecv = 0;
+                    long errIn = 0;
+                    long errOut = 0;
+                    double txBps = 0;
+                    double rxBps = 0;
+
+                    try
+                    {
+                        var stats = nic.GetIPStatistics();
+                        bytesSent = stats.BytesSent;
+                        bytesRecv = stats.BytesReceived;
+                        pktsSent = stats.UnicastPacketsSent;
+                        pktsRecv = stats.UnicastPacketsReceived;
+                        errIn = stats.IncomingPacketsWithErrors;
+                        errOut = stats.OutgoingPacketsWithErrors;
+
+                        lock (NicLock)
+                        {
+                            NicCounterSample prev;
+                            if (LastNicSamples.TryGetValue(nic.Id, out prev))
+                            {
+                                double elapsedSec = (nowTicks - prev.TimestampTicks) / freq;
+                                if (elapsedSec > 0.05)
+                                {
+                                    long dSent = Math.Max(0, bytesSent - prev.BytesSent);
+                                    long dRecv = Math.Max(0, bytesRecv - prev.BytesReceived);
+                                    txBps = Math.Round((dSent * 8.0) / elapsedSec, 1);
+                                    rxBps = Math.Round((dRecv * 8.0) / elapsedSec, 1);
+                                }
+                            }
+                            LastNicSamples[nic.Id] = new NicCounterSample
+                            {
+                                BytesSent = bytesSent,
+                                BytesReceived = bytesRecv,
+                                TimestampTicks = nowTicks
+                            };
+                        }
+                    }
+                    catch { }
+
+                    string mac = FormatMac(nic.GetPhysicalAddress().GetAddressBytes());
+
+                    list.Add(new Dictionary<string, object>
+                    {
+                        { "id", nic.Id },
+                        { "index", ifIndex },
+                        { "name", nic.Name },
+                        { "description", nic.Description },
+                        { "type", nic.NetworkInterfaceType.ToString() },
+                        { "status", nic.OperationalStatus.ToString() },
+                        { "mac", mac },
+                        { "speedBps", nic.Speed },
+                        { "mtu", mtu },
+                        { "ipv4", ipv4List },
+                        { "ipv6", ipv6List },
+                        { "gateways", gateways },
+                        { "dnsServers", dnsList },
+                        { "bytesSent", bytesSent },
+                        { "bytesReceived", bytesRecv },
+                        { "txBps", txBps },
+                        { "rxBps", rxBps },
+                        { "packetsSent", pktsSent },
+                        { "packetsReceived", pktsRecv },
+                        { "errorsIn", errIn },
+                        { "errorsOut", errOut }
+                    });
+                }
+                catch { }
+            }
+
+            return list;
+        }
+
+        private static List<Dictionary<string, object>> CmdArpTable()
+        {
+            var entries = new List<Dictionary<string, object>>();
+            int size = 0;
+            GetIpNetTable(IntPtr.Zero, ref size, false);
+            if (size <= 0) return entries;
+
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                int res = GetIpNetTable(buffer, ref size, true);
+                if (res != 0) return entries;
+
+                int count = Marshal.ReadInt32(buffer);
+                IntPtr rowPtr = new IntPtr(buffer.ToInt64() + 4);
+                int rowSize = Marshal.SizeOf(typeof(MIB_IPNETROW));
+
+                for (int i = 0; i < count; i++)
+                {
+                    var row = (MIB_IPNETROW)Marshal.PtrToStructure(rowPtr, typeof(MIB_IPNETROW));
+                    rowPtr = new IntPtr(rowPtr.ToInt64() + rowSize);
+
+                    // Skip invalid (2) entries and empty MACs
+                    if (row.dwType == 2 || row.dwPhysAddrLen != 6) continue;
+
+                    var ipBytes = BitConverter.GetBytes(row.dwAddr);
+                    string ip = new IPAddress(ipBytes).ToString();
+
+                    // Skip multicast/broadcast
+                    if (ipBytes[0] >= 224 || ipBytes[3] == 255) continue;
+
+                    byte[] macBytes = new byte[6];
+                    Array.Copy(row.bPhysAddr, macBytes, 6);
+                    string mac = FormatMac(macBytes);
+                    if (mac == "00:00:00:00:00:00" || mac == "FF:FF:FF:FF:FF:FF") continue;
+
+                    string typeName = row.dwType == 3 ? "dynamic" : (row.dwType == 4 ? "static" : "other");
+
+                    entries.Add(new Dictionary<string, object>
+                    {
+                        { "ip", ip },
+                        { "mac", mac },
+                        { "interfaceIndex", (int)row.dwIndex },
+                        { "type", typeName }
+                    });
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+
+            return entries;
+        }
+
+        private static Dictionary<string, object> ExecuteSinglePing(
+            string target,
+            string sourceIp,
+            int timeoutMs,
+            int payloadSize,
+            int ttl,
+            bool dontFragment,
+            int tos)
+        {
+            IPAddress destAddr = ResolveIPv4(target);
+            if (destAddr == null)
+            {
+                return new Dictionary<string, object>
+                {
+                    { "target", target },
+                    { "resolvedIp", null },
+                    { "alive", false },
+                    { "status", "ResolveFailed" },
+                    { "statusCode", -1 },
+                    { "rttMs", null },
+                    { "kernelRttMs", null },
+                    { "responderIp", null },
+                    { "responderTtl", null },
+                    { "bytes", 0 },
+                    { "timestamp", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
+                };
+            }
+
+            uint destUint = IpToUint(destAddr);
+            uint srcUint = 0;
+            if (!string.IsNullOrEmpty(sourceIp))
+            {
+                IPAddress srcAddr;
+                if (IPAddress.TryParse(sourceIp, out srcAddr) && srcAddr.AddressFamily == AddressFamily.InterNetwork)
+                {
+                    srcUint = IpToUint(srcAddr);
+                }
+            }
+
+            if (payloadSize < 0) payloadSize = 0;
+            if (payloadSize > 65000) payloadSize = 65000;
+            if (ttl < 1) ttl = 1;
+            if (ttl > 255) ttl = 255;
+            if (timeoutMs < 50) timeoutMs = 50;
+            if (timeoutMs > 15000) timeoutMs = 15000;
+
+            byte[] payload = new byte[payloadSize];
+            for (int i = 0; i < payloadSize; i++)
+            {
+                payload[i] = (byte)('a' + (i % 23));
+            }
+
+            var options = new IP_OPTION_INFORMATION
+            {
+                Ttl = (byte)ttl,
+                Tos = (byte)(tos & 0xFF),
+                Flags = dontFragment ? IP_FLAG_DF : (byte)0,
+                OptionsSize = 0,
+                OptionsData = IntPtr.Zero
+            };
+
+            int structSize = Marshal.SizeOf(typeof(ICMP_ECHO_REPLY));
+            int replySize = structSize + Math.Max(payloadSize, 32) + 64;
+
+            IntPtr icmpHandle = IcmpCreateFile();
+            if (icmpHandle == IntPtr.Zero || icmpHandle == new IntPtr(-1))
+            {
+                return new Dictionary<string, object>
+                {
+                    { "target", target },
+                    { "resolvedIp", destAddr.ToString() },
+                    { "alive", false },
+                    { "status", "HandleError" },
+                    { "statusCode", Marshal.GetLastWin32Error() },
+                    { "rttMs", null },
+                    { "kernelRttMs", null },
+                    { "responderIp", null },
+                    { "responderTtl", null },
+                    { "bytes", 0 },
+                    { "timestamp", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
+                };
+            }
+
+            IntPtr replyBuf = Marshal.AllocHGlobal(replySize);
+            try
+            {
+                // Zero-init reply header
+                for (int i = 0; i < structSize; i++) Marshal.WriteByte(replyBuf, i, 0);
+
+                long startTicks = Stopwatch.GetTimestamp();
+                uint replies;
+                if (srcUint != 0)
+                {
+                    replies = IcmpSendEcho2Ex(
+                        icmpHandle,
+                        IntPtr.Zero,
+                        IntPtr.Zero,
+                        IntPtr.Zero,
+                        srcUint,
+                        destUint,
+                        payload,
+                        (ushort)payloadSize,
+                        ref options,
+                        replyBuf,
+                        (uint)replySize,
+                        (uint)timeoutMs);
+                }
+                else
+                {
+                    replies = IcmpSendEcho(
+                        icmpHandle,
+                        destUint,
+                        payload,
+                        (ushort)payloadSize,
+                        ref options,
+                        replyBuf,
+                        (uint)replySize,
+                        (uint)timeoutMs);
+                }
+                long elapsedTicks = Stopwatch.GetTimestamp() - startTicks;
+                double preciseMs = Math.Round((elapsedTicks * 1000.0) / Stopwatch.Frequency, 2);
+
+                int lastErr = Marshal.GetLastWin32Error();
+                var reply = (ICMP_ECHO_REPLY)Marshal.PtrToStructure(replyBuf, typeof(ICMP_ECHO_REPLY));
+
+                uint statusCode = replies > 0 ? reply.Status : (uint)lastErr;
+                bool alive = replies > 0 && reply.Status == 0;
+                string responderIp = null;
+                if (replies > 0 && reply.Address != 0)
+                {
+                    responderIp = new IPAddress(BitConverter.GetBytes(reply.Address)).ToString();
+                }
+
+                // Use precise Stopwatch timing for sub-ms accuracy when alive or TTL-expired; guard anomalies
+                double? rttValue = null;
+                if (alive || reply.Status == 11013) // Success or TTL Expired in Transit
+                {
+                    // If kernel reports > 0 and precise is close, keep precise for sub-ms fidelity
+                    rttValue = preciseMs;
+                }
+
+                return new Dictionary<string, object>
+                {
+                    { "target", target },
+                    { "resolvedIp", destAddr.ToString() },
+                    { "alive", alive },
+                    { "status", MapIpStatus(statusCode) },
+                    { "statusCode", (int)statusCode },
+                    { "rttMs", rttValue },
+                    { "kernelRttMs", replies > 0 ? (object)(int)reply.RoundTripTime : null },
+                    { "responderIp", responderIp },
+                    { "responderTtl", replies > 0 ? (object)(int)reply.Options.Ttl : null },
+                    { "bytes", replies > 0 ? (int)reply.DataSize : 0 },
+                    { "timestamp", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
+                };
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(replyBuf);
+                IcmpCloseHandle(icmpHandle);
+            }
+        }
+
+        private static Dictionary<string, object> CmdPing(Dictionary<string, object> p)
+        {
+            string target = GetString(p, "target", "127.0.0.1");
+            string sourceIp = GetString(p, "sourceIp", "");
+            int timeoutMs = GetInt(p, "timeoutMs", 1000);
+            int payloadSize = GetInt(p, "payloadSize", 32);
+            int ttl = GetInt(p, "ttl", 128);
+            bool df = GetBool(p, "dontFragment", false);
+            int tos = GetInt(p, "tos", 0);
+
+            return ExecuteSinglePing(target, sourceIp, timeoutMs, payloadSize, ttl, df, tos);
+        }
+
+        private static List<Dictionary<string, object>> CmdPingBatch(Dictionary<string, object> p)
+        {
+            var targetsObj = p.ContainsKey("targets") ? p["targets"] as ArrayList : null;
+            if (targetsObj == null || targetsObj.Count == 0)
+            {
+                return new List<Dictionary<string, object>>();
+            }
+
+            string defaultSource = GetString(p, "sourceIp", "");
+            int defaultTimeout = GetInt(p, "timeoutMs", 1000);
+            int defaultSize = GetInt(p, "payloadSize", 32);
+            int defaultTtl = GetInt(p, "ttl", 128);
+            bool defaultDf = GetBool(p, "dontFragment", false);
+            int defaultTos = GetInt(p, "tos", 0);
+            int concurrency = Math.Max(1, Math.Min(256, GetInt(p, "concurrency", 64)));
+
+            var results = new Dictionary<string, object>[targetsObj.Count];
+            var sem = new SemaphoreSlim(concurrency, concurrency);
+            var tasks = new Task[targetsObj.Count];
+
+            for (int i = 0; i < targetsObj.Count; i++)
+            {
+                int idx = i;
+                object item = targetsObj[i];
+                tasks[i] = Task.Run(() =>
+                {
+                    sem.Wait();
+                    try
+                    {
+                        if (item is string)
+                        {
+                            results[idx] = ExecuteSinglePing((string)item, defaultSource, defaultTimeout, defaultSize, defaultTtl, defaultDf, defaultTos);
+                        }
+                        else if (item is Dictionary<string, object>)
+                        {
+                            var spec = (Dictionary<string, object>)item;
+                            string t = GetString(spec, "target", "");
+                            string src = GetString(spec, "sourceIp", defaultSource);
+                            int to = GetInt(spec, "timeoutMs", defaultTimeout);
+                            int sz = GetInt(spec, "payloadSize", defaultSize);
+                            int tl = GetInt(spec, "ttl", defaultTtl);
+                            bool df = GetBool(spec, "dontFragment", defaultDf);
+                            int tos = GetInt(spec, "tos", defaultTos);
+                            var r = ExecuteSinglePing(t, src, to, sz, tl, df, tos);
+                            if (spec.ContainsKey("id")) r["id"] = spec["id"];
+                            results[idx] = r;
+                        }
+                    }
+                    finally
+                    {
+                        sem.Release();
+                    }
+                });
+            }
+
+            Task.WaitAll(tasks);
+            sem.Dispose();
+
+            var list = new List<Dictionary<string, object>>(results.Length);
+            foreach (var r in results)
+            {
+                if (r != null) list.Add(r);
+            }
+            return list;
+        }
+
+        private static List<Dictionary<string, object>> CmdArpSweep(Dictionary<string, object> p)
+        {
+            var ipsObj = p.ContainsKey("ips") ? p["ips"] as ArrayList : null;
+            if (ipsObj == null || ipsObj.Count == 0)
+            {
+                return new List<Dictionary<string, object>>();
+            }
+
+            string sourceIp = GetString(p, "sourceIp", "");
+            uint srcUint = 0;
+            if (!string.IsNullOrEmpty(sourceIp))
+            {
+                IPAddress sa;
+                if (IPAddress.TryParse(sourceIp, out sa) && sa.AddressFamily == AddressFamily.InterNetwork)
+                {
+                    srcUint = IpToUint(sa);
+                }
+            }
+
+            int concurrency = Math.Max(1, Math.Min(128, GetInt(p, "concurrency", 48)));
+            var found = new List<Dictionary<string, object>>();
+            var foundLock = new object();
+            var sem = new SemaphoreSlim(concurrency, concurrency);
+            var tasks = new Task[ipsObj.Count];
+
+            for (int i = 0; i < ipsObj.Count; i++)
+            {
+                string ipStr = ipsObj[i] as string;
+                if (string.IsNullOrEmpty(ipStr))
+                {
+                    tasks[i] = Task.FromResult(0);
+                    continue;
+                }
+
+                tasks[i] = Task.Run(() =>
+                {
+                    sem.Wait();
+                    try
+                    {
+                        IPAddress addr;
+                        if (!IPAddress.TryParse(ipStr, out addr) || addr.AddressFamily != AddressFamily.InterNetwork) return;
+
+                        uint destUint = IpToUint(addr);
+                        byte[] macBytes = new byte[6];
+                        uint macLen = 6;
+                        long t0 = Stopwatch.GetTimestamp();
+                        int rc = SendARP(destUint, srcUint, macBytes, ref macLen);
+                        double rttMs = Math.Round(((Stopwatch.GetTimestamp() - t0) * 1000.0) / Stopwatch.Frequency, 2);
+
+                        if (rc == 0 && macLen == 6)
+                        {
+                            string mac = FormatMac(macBytes);
+                            if (mac != "00:00:00:00:00:00")
+                            {
+                                lock (foundLock)
+                                {
+                                    found.Add(new Dictionary<string, object>
+                                    {
+                                        { "ip", ipStr },
+                                        { "mac", mac },
+                                        { "rttMs", rttMs }
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        sem.Release();
+                    }
+                });
+            }
+
+            Task.WaitAll(tasks);
+            sem.Dispose();
+            return found;
+        }
+
+        private static Dictionary<string, object> CmdTraceStep(Dictionary<string, object> p)
+        {
+            string target = GetString(p, "target", "1.1.1.1");
+            string sourceIp = GetString(p, "sourceIp", "");
+            int maxHops = Math.Max(1, Math.Min(64, GetInt(p, "maxHops", 30)));
+            int timeoutMs = Math.Max(200, Math.Min(5000, GetInt(p, "timeoutMs", 1200)));
+            int payloadSize = GetInt(p, "payloadSize", 32);
+
+            IPAddress destAddr = ResolveIPv4(target);
+            if (destAddr == null)
+            {
+                return new Dictionary<string, object>
+                {
+                    { "target", target },
+                    { "resolvedIp", null },
+                    { "reached", false },
+                    { "hops", new List<Dictionary<string, object>>() }
+                };
+            }
+
+            string resolved = destAddr.ToString();
+            var rawHops = new Dictionary<string, object>[maxHops];
+            var tasks = new Task[maxHops];
+
+            for (int h = 1; h <= maxHops; h++)
+            {
+                int ttl = h;
+                tasks[h - 1] = Task.Run(() =>
+                {
+                    if (ttl > 1) Thread.Sleep((ttl - 1) * 18);
+                    var res = ExecuteSinglePing(resolved, sourceIp, timeoutMs, payloadSize, ttl, false, 0);
+                    string responder = res["responderIp"] as string;
+                    bool reachedDest = ((bool)res["alive"]) || (responder == resolved);
+                    rawHops[ttl - 1] = new Dictionary<string, object>
+                    {
+                        { "hop", ttl },
+                        { "ip", responder },
+                        { "rttMs", res["rttMs"] },
+                        { "status", res["status"] },
+                        { "responderTtl", res["responderTtl"] },
+                        { "reached", reachedDest }
+                    };
+                });
+            }
+
+            Task.WaitAll(tasks);
+
+            // Trim trailing hops after reaching destination (or trailing timeouts beyond last responsive hop + 2)
+            int cutIndex = maxHops - 1;
+            bool reached = false;
+            for (int i = 0; i < maxHops; i++)
+            {
+                if ((bool)rawHops[i]["reached"])
+                {
+                    cutIndex = i;
+                    reached = true;
+                    break;
+                }
+            }
+
+            if (!reached)
+            {
+                int lastResponsive = -1;
+                for (int i = 0; i < maxHops; i++)
+                {
+                    if (rawHops[i]["ip"] != null) lastResponsive = i;
+                }
+                if (lastResponsive >= 0)
+                {
+                    cutIndex = Math.Min(maxHops - 1, lastResponsive + 2);
+                }
+                else
+                {
+                    cutIndex = Math.Min(maxHops - 1, 5);
+                }
+            }
+
+            var finalHops = new List<Dictionary<string, object>>();
+            for (int i = 0; i <= cutIndex; i++)
+            {
+                finalHops.Add(rawHops[i]);
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "target", target },
+                { "resolvedIp", resolved },
+                { "reached", reached },
+                { "hops", finalHops },
+                { "timestamp", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
+            };
+        }
+
+        private static Dictionary<string, object> CmdPathMtu(Dictionary<string, object> p)
+        {
+            string target = GetString(p, "target", "1.1.1.1");
+            string sourceIp = GetString(p, "sourceIp", "");
+            int maxMtu = Math.Max(576, Math.Min(9000, GetInt(p, "maxMtu", 1500)));
+            int minMtu = Math.Max(68, Math.Min(maxMtu, GetInt(p, "minMtu", 576)));
+            int timeoutMs = Math.Max(300, Math.Min(5000, GetInt(p, "timeoutMs", 1200)));
+
+            IPAddress destAddr = ResolveIPv4(target);
+            if (destAddr == null)
+            {
+                return new Dictionary<string, object>
+                {
+                    { "target", target },
+                    { "resolvedIp", null },
+                    { "mtu", null },
+                    { "payloadSize", null },
+                    { "mss", null },
+                    { "steps", new List<Dictionary<string, object>>() }
+                };
+            }
+
+            string resolved = destAddr.ToString();
+            var steps = new List<Dictionary<string, object>>();
+
+            // IPv4 header (20) + ICMP header (8) = 28 bytes overhead
+            int low = minMtu - 28;
+            int high = maxMtu - 28;
+            int bestPayload = -1;
+
+            // Quick probe of max first (most paths are 1500)
+            var topRes = ExecuteSinglePing(resolved, sourceIp, timeoutMs, high, 128, true, 0);
+            bool topOk = (bool)topRes["alive"];
+            steps.Add(new Dictionary<string, object>
+            {
+                { "mtu", high + 28 },
+                { "payloadSize", high },
+                { "ok", topOk },
+                { "status", topRes["status"] },
+                { "rttMs", topRes["rttMs"] }
+            });
+
+            if (topOk)
+            {
+                bestPayload = high;
+            }
+            else
+            {
+                high = high - 1;
+                while (low <= high)
+                {
+                    int mid = (low + high) / 2;
+                    var res = ExecuteSinglePing(resolved, sourceIp, timeoutMs, mid, 128, true, 0);
+                    bool ok = (bool)res["alive"];
+                    steps.Add(new Dictionary<string, object>
+                    {
+                        { "mtu", mid + 28 },
+                        { "payloadSize", mid },
+                        { "ok", ok },
+                        { "status", res["status"] },
+                        { "rttMs", res["rttMs"] }
+                    });
+
+                    if (ok)
+                    {
+                        bestPayload = mid;
+                        low = mid + 1;
+                    }
+                    else
+                    {
+                        high = mid - 1;
+                    }
+                }
+            }
+
+            int? discoveredMtu = bestPayload >= 0 ? (int?)(bestPayload + 28) : null;
+            int? discoveredMss = discoveredMtu.HasValue ? (int?)(discoveredMtu.Value - 40) : null;
+
+            return new Dictionary<string, object>
+            {
+                { "target", target },
+                { "resolvedIp", resolved },
+                { "mtu", discoveredMtu },
+                { "payloadSize", bestPayload >= 0 ? (int?)bestPayload : null },
+                { "mss", discoveredMss },
+                { "steps", steps }
+            };
+        }
+
+        private static IPAddress ResolveIPv4(string target)
+        {
+            if (string.IsNullOrWhiteSpace(target)) return null;
+            IPAddress parsed;
+            if (IPAddress.TryParse(target.Trim(), out parsed))
+            {
+                if (parsed.AddressFamily == AddressFamily.InterNetwork) return parsed;
+            }
+
+            try
+            {
+                var addrs = Dns.GetHostAddresses(target.Trim());
+                foreach (var a in addrs)
+                {
+                    if (a.AddressFamily == AddressFamily.InterNetwork) return a;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static uint IpToUint(IPAddress ip)
+        {
+            byte[] b = ip.GetAddressBytes();
+            return BitConverter.ToUInt32(b, 0);
+        }
+
+        private static int MaskToPrefixLength(IPAddress mask)
+        {
+            if (mask == null) return 24;
+            byte[] bytes = mask.GetAddressBytes();
+            int bits = 0;
+            foreach (byte b in bytes)
+            {
+                byte v = b;
+                while (v != 0)
+                {
+                    bits += (v & 1);
+                    v >>= 1;
+                }
+            }
+            return bits;
+        }
+
+        private static string ComputeNetworkAddress(IPAddress ip, IPAddress mask)
+        {
+            if (mask == null) return ip.ToString();
+            byte[] ipB = ip.GetAddressBytes();
+            byte[] mB = mask.GetAddressBytes();
+            byte[] res = new byte[4];
+            for (int i = 0; i < 4; i++) res[i] = (byte)(ipB[i] & mB[i]);
+            return new IPAddress(res).ToString();
+        }
+
+        private static string ComputeBroadcastAddress(IPAddress ip, IPAddress mask)
+        {
+            if (mask == null) return ip.ToString();
+            byte[] ipB = ip.GetAddressBytes();
+            byte[] mB = mask.GetAddressBytes();
+            byte[] res = new byte[4];
+            for (int i = 0; i < 4; i++) res[i] = (byte)(ipB[i] | (~mB[i] & 0xFF));
+            return new IPAddress(res).ToString();
+        }
+
+        private static string FormatMac(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length != 6) return "";
+            return string.Format("{0:X2}:{1:X2}:{2:X2}:{3:X2}:{4:X2}:{5:X2}",
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]);
+        }
+
+        private static string MapIpStatus(uint code)
+        {
+            switch (code)
+            {
+                case 0: return "Success";
+                case 11001: return "BufTooSmall";
+                case 11002: return "DestNetUnreachable";
+                case 11003: return "DestHostUnreachable";
+                case 11004: return "DestProtUnreachable";
+                case 11005: return "DestPortUnreachable";
+                case 11006: return "NoResources";
+                case 11007: return "BadOption";
+                case 11008: return "HwError";
+                case 11009: return "PacketTooBig";
+                case 11010: return "TimedOut";
+                case 11011: return "BadReq";
+                case 11012: return "BadRoute";
+                case 11013: return "TtlExpired";
+                case 11014: return "TtlExpiredReassem";
+                case 11015: return "ParamProblem";
+                case 11016: return "SourceQuench";
+                case 11018: return "BadDestination";
+                case 11050: return "GeneralFailure";
+                default: return "Status_" + code;
+            }
+        }
+
+        private static string GetString(Dictionary<string, object> d, string key, string fallback)
+        {
+            if (d != null && d.ContainsKey(key) && d[key] != null) return d[key].ToString();
+            return fallback;
+        }
+
+        private static int GetInt(Dictionary<string, object> d, string key, int fallback)
+        {
+            if (d != null && d.ContainsKey(key) && d[key] != null)
+            {
+                int val;
+                if (int.TryParse(d[key].ToString(), out val)) return val;
+            }
+            return fallback;
+        }
+
+        private static bool GetBool(Dictionary<string, object> d, string key, bool fallback)
+        {
+            if (d != null && d.ContainsKey(key) && d[key] != null)
+            {
+                bool val;
+                if (bool.TryParse(d[key].ToString(), out val)) return val;
+            }
+            return fallback;
+        }
+    }
+}

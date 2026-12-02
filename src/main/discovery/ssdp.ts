@@ -1,0 +1,152 @@
+import dgram from 'node:dgram';
+import http from 'node:http';
+import { isPrivateIpv4 } from '../../shared/cidr';
+
+export interface SsdpDiscoveryHit {
+  ip: string;
+  server?: string;
+  st?: string;
+  location?: string;
+  friendlyName?: string;
+  manufacturer?: string;
+  modelName?: string;
+}
+
+const SSDP_ADDR = '239.255.255.250';
+const SSDP_PORT = 1900;
+
+const M_SEARCH = [
+  'M-SEARCH * HTTP/1.1',
+  `HOST: ${SSDP_ADDR}:${SSDP_PORT}`,
+  'MAN: "ssdp:discover"',
+  'MX: 1',
+  'ST: ssdp:all',
+  'USER-AGENT: Orb/1.0 Windows/11 UPnP/1.1',
+  '',
+  '',
+].join('\r\n');
+
+function extractXmlTag(xml: string, tag: string): string | undefined {
+  const re = new RegExp(`<${tag}[^>]*>([^<]{1,120})</${tag}>`, 'i');
+  const m = xml.match(re);
+  return m ? m[1].trim() : undefined;
+}
+
+function fetchXmlMetadata(locationUrl: string): Promise<{ friendlyName?: string; manufacturer?: string; modelName?: string }> {
+  return new Promise((resolve) => {
+    try {
+      const parsed = new URL(locationUrl);
+      if (parsed.protocol !== 'http:' || !isPrivateIpv4(parsed.hostname)) {
+        resolve({});
+        return;
+      }
+
+      const req = http.get(
+        {
+          hostname: parsed.hostname,
+          port: parsed.port || 80,
+          path: parsed.pathname + parsed.search,
+          timeout: 1200,
+        },
+        (res) => {
+          let data = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            if (data.length < 32768) data += chunk;
+          });
+          res.on('end', () => {
+            resolve({
+              friendlyName: extractXmlTag(data, 'friendlyName'),
+              manufacturer: extractXmlTag(data, 'manufacturer'),
+              modelName: extractXmlTag(data, 'modelName'),
+            });
+          });
+        },
+      );
+      req.on('timeout', () => {
+        req.destroy();
+        resolve({});
+      });
+      req.on('error', () => resolve({}));
+    } catch {
+      resolve({});
+    }
+  });
+}
+
+export async function discoverSsdp(durationMs = 1500, bindIp?: string): Promise<Map<string, SsdpDiscoveryHit>> {
+  const hits = new Map<string, SsdpDiscoveryHit>();
+
+  await new Promise<void>((resolve) => {
+    const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    let closed = false;
+
+    const finish = () => {
+      if (closed) return;
+      closed = true;
+      try {
+        socket.close();
+      } catch {
+        // ignore
+      }
+      resolve();
+    };
+
+    const timer = setTimeout(finish, durationMs);
+
+    socket.on('error', () => {
+      clearTimeout(timer);
+      finish();
+    });
+
+    socket.on('message', (msg, rinfo) => {
+      const text = msg.toString('utf8');
+      const headers: Record<string, string> = {};
+      for (const line of text.split(/\r?\n/)) {
+        const idx = line.indexOf(':');
+        if (idx > 0) {
+          headers[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim();
+        }
+      }
+
+      const existing = hits.get(rinfo.address) || { ip: rinfo.address };
+      if (!existing.server && headers.server) existing.server = headers.server;
+      if (!existing.st && headers.st) existing.st = headers.st;
+      if (!existing.location && headers.location) existing.location = headers.location;
+      hits.set(rinfo.address, existing);
+    });
+
+    socket.bind(0, bindIp || '0.0.0.0', () => {
+      try {
+        if (bindIp) socket.setMulticastInterface(bindIp);
+      } catch {
+        // ignore
+      }
+      const payload = Buffer.from(M_SEARCH, 'utf8');
+      socket.send(payload, 0, payload.length, SSDP_PORT, SSDP_ADDR, () => {});
+      setTimeout(() => {
+        if (!closed) {
+          try {
+            socket.send(payload, 0, payload.length, SSDP_PORT, SSDP_ADDR, () => {});
+          } catch {
+            // ignore
+          }
+        }
+      }, 300);
+    });
+  });
+
+  // Enrich discovered SSDP devices with XML friendly names (bounded concurrency)
+  const entries = Array.from(hits.values()).filter((h) => h.location);
+  await Promise.all(
+    entries.slice(0, 24).map(async (hit) => {
+      if (!hit.location) return;
+      const meta = await fetchXmlMetadata(hit.location);
+      if (meta.friendlyName) hit.friendlyName = meta.friendlyName;
+      if (meta.manufacturer) hit.manufacturer = meta.manufacturer;
+      if (meta.modelName) hit.modelName = meta.modelName;
+    }),
+  );
+
+  return hits;
+}
