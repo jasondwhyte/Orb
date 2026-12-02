@@ -16,13 +16,11 @@
     "start": "pnpm run build && electron .",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
     "test": "pnpm run build:native && vitest run",
-    "package:dir": "pnpm run build && electron-builder --win --dir"
+    "package:dir": "pnpm run build && electron-builder --win --dir",
+    "package:nsis": "pnpm run build && electron-builder --win nsis",
+    "install:local": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1"
   },
-  "dependencies": {
-    "lucide-react": "^0.511.0",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.4",
     "@types/node": "^22.15.0",
@@ -33,6 +31,9 @@
     "cross-env": "^7.0.3",
     "electron": "^35.2.1",
     "electron-builder": "^26.0.12",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
     "tailwindcss": "^4.1.4",
     "typescript": "^5.8.3",
     "vite": "^6.3.3",
@@ -48,12 +49,16 @@
   "build": {
     "appId": "com.analogproblems.orb",
     "productName": "Orb",
+    "npmRebuild": false,
     "directories": {
       "output": "release"
     },
     "files": [
-      "dist/**/*",
-      "package.json"
+      "dist/main/**/*",
+      "dist/shared/**/*",
+      "dist/renderer/**/*",
+      "package.json",
+      "!node_modules/**/*"
     ],
     "extraResources": [
       {
@@ -67,10 +72,19 @@
     ],
     "win": {
       "target": [
-        "portable",
+        "nsis",
         "dir"
       ],
-      "icon": "dist/assets/orb.ico"
+      "icon": "dist/assets/orb.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Orb"
     }
   }
 }

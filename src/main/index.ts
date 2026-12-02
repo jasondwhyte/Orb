@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, Notification, Tray, nativeImage, screen } fro
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
+import { pathToFileURL } from 'node:url';
 import type { BootstrapState, GlobalSummary } from '../shared/types';
 import { NativeBridge } from './nativeBridge';
 import { OrbDatabase } from './storage/database';
@@ -48,7 +49,7 @@ function getRendererUrl(hash = ''): string {
   const devUrl = process.env.ORB_DEV_URL;
   if (devUrl) return `${devUrl}${hash}`;
   const indexHtml = path.resolve(__dirname, '../renderer/index.html');
-  return `file://${indexHtml.replace(/\\/g, '/')}${hash}`;
+  return `${pathToFileURL(indexHtml).href}${hash}`;
 }
 
 function broadcast(channel: string, payload: unknown): void {

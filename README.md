@@ -54,11 +54,14 @@ pnpm run build
 pnpm test
 ```
 
-### Package Windows App Directory
+### Package & Install on Windows
 
 ```powershell
-pnpm run package:dir
+pnpm run package:nsis
+pnpm run install:local
 ```
+
+This builds `release\Orb Setup 1.0.0.exe` and installs **Orb** per-user into `%LOCALAPPDATA%\Programs\Orb\` with Start Menu & Desktop shortcuts and Windows Installed Apps uninstaller registration.
 
 ---
 
