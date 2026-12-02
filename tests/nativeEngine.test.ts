@@ -17,7 +17,7 @@ describe('Native Win32 Engine Live Integration', () => {
 
   it('reports native 64-bit Windows engine health', async () => {
     const h = await bridge.health();
-    expect(h.version).toBe('1.0.0');
+    expect(h.version).toBe('0.1.0');
     expect(h.is64Bit).toBe(true);
     expect(h.pid).toBeGreaterThan(0);
   });

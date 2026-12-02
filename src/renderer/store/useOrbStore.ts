@@ -21,7 +21,7 @@ export interface ToastItem {
 
 export function useOrbStore() {
   const [loaded, setLoaded] = useState(false);
-  const [version, setVersion] = useState('1.0.0');
+  const [version, setVersion] = useState('0.1.0');
   const [hostname, setHostname] = useState('');
   const [osVersion, setOsVersion] = useState('Windows');
   const [paused, setPaused] = useState(false);

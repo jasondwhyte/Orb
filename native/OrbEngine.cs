@@ -240,7 +240,7 @@ namespace Orb.Native
         {
             return new Dictionary<string, object>
             {
-                { "version", "1.0.0" },
+                { "version", "0.1.0" },
                 { "pid", Process.GetCurrentProcess().Id },
                 { "hostname", Environment.MachineName },
                 { "os", Environment.OSVersion.VersionString },
