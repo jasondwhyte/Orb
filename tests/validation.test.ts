@@ -36,9 +36,16 @@ describe('input validation', () => {
   });
 
   it('accepts a watchlist in place of a CIDR, and checks each entry', () => {
-    const ok = validateNetworkInput({ name: 'Watch', kind: 'custom', cidr: '3 targets', customTargets: ['1.1.1.1', 'example.com', '1.1.1.1'] });
+    const ok = validateNetworkInput({
+      name: 'Watch',
+      kind: 'custom',
+      cidr: '3 targets',
+      customTargets: ['1.1.1.1', 'example.com', '1.1.1.1'],
+    });
     expect(ok.customTargets).toEqual(['1.1.1.1', 'example.com']);
-    expect(() => validateNetworkInput({ name: 'Watch', kind: 'custom', cidr: '1 targets', customTargets: ['not valid!'] })).toThrow('not a valid');
+    expect(() => validateNetworkInput({ name: 'Watch', kind: 'custom', cidr: '1 targets', customTargets: ['not valid!'] })).toThrow(
+      'not a valid',
+    );
   });
 
   it('only lets editable network fields through', () => {
@@ -56,7 +63,9 @@ describe('input validation', () => {
   });
 
   it('validates new monitors and drops unknown fields from host edits', () => {
-    expect(validateHostInput({ networkId: 'net-wan', ip: ' 8.8.8.8 ', tags: ['dns', ''], probe: { mode: 'dns', dnsQueryDomain: 'google.com' } })).toMatchObject({
+    expect(
+      validateHostInput({ networkId: 'net-wan', ip: ' 8.8.8.8 ', tags: ['dns', ''], probe: { mode: 'dns', dnsQueryDomain: 'google.com' } }),
+    ).toMatchObject({
       ip: '8.8.8.8',
       tags: ['dns'],
       probe: { mode: 'dns', dnsQueryDomain: 'google.com' },
@@ -68,7 +77,9 @@ describe('input validation', () => {
   });
 
   it('checks settings and webhook URLs', () => {
-    expect(validateSettingsPatch({ webhookUrl: 'https://hooks.slack.com/services/x' }).webhookUrl).toBe('https://hooks.slack.com/services/x');
+    expect(validateSettingsPatch({ webhookUrl: 'https://hooks.slack.com/services/x' }).webhookUrl).toBe(
+      'https://hooks.slack.com/services/x',
+    );
     expect(validateSettingsPatch({ webhookUrl: '' }).webhookUrl).toBe('');
     expect(() => validateSettingsPatch({ webhookUrl: 'ftp://x' })).toThrow('Webhook URL');
     expect(() => validateSettingsPatch({ degradedLossPct: 150 })).toThrow('Degraded loss');
@@ -132,7 +143,10 @@ describe('alert preference validation', () => {
     expect(() => v.validateSettingsPatch({ quietHours: { enabled: true, start: '25:00', end: '07:00' } })).toThrow('start');
     expect(() => v.validateSettingsPatch({ rollupRetentionDays: 3 })).toThrow('Summary retention');
 
-    expect(v.validateHostPatch({ mutedUntil: null, latencyThresholdMs: '' })).toEqual({ mutedUntil: undefined, latencyThresholdMs: undefined });
+    expect(v.validateHostPatch({ mutedUntil: null, latencyThresholdMs: '' })).toEqual({
+      mutedUntil: undefined,
+      latencyThresholdMs: undefined,
+    });
     expect('mutedUntil' in v.validateHostPatch({ mutedUntil: null })).toBe(true); // key kept so the value is cleared
     expect(v.validateHostPatch({ latencyThresholdMs: 250 })).toEqual({ latencyThresholdMs: 250 });
     expect(() => v.validateHostPatch({ mutedUntil: Date.now() + 365 * 24 * 3600 * 1000 })).toThrow('Snooze end');

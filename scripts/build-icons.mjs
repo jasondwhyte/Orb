@@ -42,12 +42,7 @@ function encodePng(width, height, rgba) {
     rgba.copy(raw, y * stride + 1, y * width * 4, (y + 1) * width * 4);
   }
   const idat = zlib.deflateSync(raw, { level: 9 });
-  return Buffer.concat([
-    sig,
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', idat),
-    pngChunk('IEND', Buffer.alloc(0)),
-  ]);
+  return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0))]);
 }
 
 function renderOrbRgba(size, accentRgb = [34, 211, 167], secondaryRgb = [56, 189, 248]) {
@@ -103,7 +98,7 @@ function renderOrbRgba(size, accentRgb = [34, 211, 167], secondaryRgb = [56, 189
       }
 
       // Radar sweep wedge around -45 deg
-      let relAngle = angle - (-Math.PI * 0.28);
+      let relAngle = angle - -Math.PI * 0.28;
       while (relAngle < -Math.PI) relAngle += Math.PI * 2;
       while (relAngle > Math.PI) relAngle -= Math.PI * 2;
       if (relAngle < 0 && relAngle > -1.15 && normR < 0.9) {

@@ -55,7 +55,22 @@ function formatSnoozeEnd(t: number): string {
 }
 
 const DEVICE_CLASSES: DeviceClass[] = [
-  'router', 'switch', 'server', 'windows', 'apple', 'linux', 'mobile', 'iot', 'printer', 'camera', 'media', 'nas', 'vm', 'vpn', 'cloud', 'unknown',
+  'router',
+  'switch',
+  'server',
+  'windows',
+  'apple',
+  'linux',
+  'mobile',
+  'iot',
+  'printer',
+  'camera',
+  'media',
+  'nas',
+  'vm',
+  'vpn',
+  'cloud',
+  'unknown',
 ];
 
 export const HostInspector: React.FC<HostInspectorProps> = ({
@@ -469,10 +484,19 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
               ) : (
                 <>
                   Uptime{' '}
-                  <span className={rollupSummary.uptimePct >= 99.9 ? 'text-emerald-400' : rollupSummary.uptimePct >= 99 ? 'text-amber-400' : 'text-rose-400'}>
+                  <span
+                    className={
+                      rollupSummary.uptimePct >= 99.9
+                        ? 'text-emerald-400'
+                        : rollupSummary.uptimePct >= 99
+                          ? 'text-amber-400'
+                          : 'text-rose-400'
+                    }
+                  >
                     {formatUptime(rollupSummary.uptimePct)}
                   </span>{' '}
-                  over {historyHours / 24} days · {rollupSummary.sent.toLocaleString('en-US')} probes · avg {formatRtt(rollupSummary.avgRttMs)}
+                  over {historyHours / 24} days · {rollupSummary.sent.toLocaleString('en-US')} probes · avg{' '}
+                  {formatRtt(rollupSummary.avgRttMs)}
                   {rollupSummary.hours < historyHours && ` · ${rollupSummary.hours} h recorded`}
                 </>
               )}
@@ -481,19 +505,31 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
 
           <div className="grid grid-cols-4 gap-2 mt-2.5 text-center font-mono-tabular">
             <div className="rounded-lg p-1.5" style={{ backgroundColor: 'var(--orb-panel)' }}>
-              <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>Last</div>
-              <div className="text-xs font-semibold" style={{ color: col }}>{formatRtt(host.stats.lastRttMs)}</div>
+              <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>
+                Last
+              </div>
+              <div className="text-xs font-semibold" style={{ color: col }}>
+                {formatRtt(host.stats.lastRttMs)}
+              </div>
             </div>
             <div className="rounded-lg p-1.5" style={{ backgroundColor: 'var(--orb-panel)' }}>
-              <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>Avg / P95</div>
-              <div className="text-xs font-semibold">{host.stats.avgRttMs ?? '—'}/{host.stats.p95RttMs ?? '—'}</div>
+              <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>
+                Avg / P95
+              </div>
+              <div className="text-xs font-semibold">
+                {host.stats.avgRttMs ?? '—'}/{host.stats.p95RttMs ?? '—'}
+              </div>
             </div>
             <div className="rounded-lg p-1.5" style={{ backgroundColor: 'var(--orb-panel)' }}>
-              <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>Jitter</div>
+              <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>
+                Jitter
+              </div>
               <div className="text-xs font-semibold text-sky-400">{formatRtt(host.stats.jitterMs)}</div>
             </div>
             <div className="rounded-lg p-1.5" style={{ backgroundColor: 'var(--orb-panel)' }}>
-              <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>Loss</div>
+              <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>
+                Loss
+              </div>
               <div className={`text-xs font-semibold ${host.stats.lossPct > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
                 {host.stats.lossPct}%
               </div>
@@ -556,7 +592,10 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
         </div>
 
         {/* Identity & Discovery Fingerprint */}
-        <div className="rounded-xl border p-3 space-y-2 text-xs" style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}>
+        <div
+          className="rounded-xl border p-3 space-y-2 text-xs"
+          style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+        >
           <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--orb-text-muted)' }}>
             Fingerprint & Identity
           </div>
@@ -600,7 +639,9 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
             <span className="truncate text-right">{host.vendor || 'Unknown'}</span>
 
             <span style={{ color: 'var(--orb-text-dim)' }}>OS / TTL Guess</span>
-            <span className="truncate text-right">{host.osGuess || (host.stats.lastResponderTtl ? `TTL ${host.stats.lastResponderTtl}` : '—')}</span>
+            <span className="truncate text-right">
+              {host.osGuess || (host.stats.lastResponderTtl ? `TTL ${host.stats.lastResponderTtl}` : '—')}
+            </span>
 
             <span style={{ color: 'var(--orb-text-dim)' }}>Discovered Via</span>
             <span className="font-mono-tabular text-right uppercase text-[10px] text-cyan-400">{host.discoveredBy.join(' · ')}</span>
@@ -646,7 +687,9 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
 
           {host.mdnsServices && host.mdnsServices.length > 0 && (
             <div className="pt-1.5 border-t" style={{ borderColor: 'var(--orb-border)' }}>
-              <div className="text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>mDNS / Bonjour Services</div>
+              <div className="text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                mDNS / Bonjour Services
+              </div>
               <div className="flex flex-wrap gap-1">
                 {host.mdnsServices.slice(0, 8).map((s) => (
                   <span key={s} className="px-1.5 py-0.5 rounded text-[10px] font-mono-tabular bg-indigo-500/15 text-indigo-300">
@@ -659,7 +702,10 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
         </div>
 
         {/* Open Ports, Banners & TLS Certificates */}
-        <div className="rounded-xl border p-3 space-y-2" style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}>
+        <div
+          className="rounded-xl border p-3 space-y-2"
+          style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+        >
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--orb-text-muted)' }}>
               Open Ports & TLS ({host.ports.filter((p) => p.open).length})
@@ -697,8 +743,16 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
                         {p.rttMs ? `${p.rttMs}ms` : ''}
                       </span>
                     </div>
-                    {p.httpTitle && <div className="mt-0.5 text-slate-300 truncate">HTTP {p.httpStatus}: {p.httpTitle}</div>}
-                    {p.httpServer && <div className="text-[10px] font-mono-tabular" style={{ color: 'var(--orb-text-dim)' }}>Server: {p.httpServer}</div>}
+                    {p.httpTitle && (
+                      <div className="mt-0.5 text-slate-300 truncate">
+                        HTTP {p.httpStatus}: {p.httpTitle}
+                      </div>
+                    )}
+                    {p.httpServer && (
+                      <div className="text-[10px] font-mono-tabular" style={{ color: 'var(--orb-text-dim)' }}>
+                        Server: {p.httpServer}
+                      </div>
+                    )}
                     {p.banner && <div className="mt-0.5 text-[10px] font-mono-tabular text-cyan-300 truncate">{p.banner}</div>}
                     {p.tlsSubject && (
                       <div className="mt-1 flex items-center justify-between text-[10px] font-mono-tabular">
@@ -731,7 +785,9 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
             <div className="mt-3 space-y-2.5 text-xs">
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Mode</label>
+                  <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                    Mode
+                  </label>
                   <select
                     value={host.probe.mode}
                     onChange={(e) => void window.orb.updateHost(host.id, { probe: { ...host.probe, mode: e.target.value as ProbeMode } })}
@@ -745,14 +801,20 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Interval (ms)</label>
+                  <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                    Interval (ms)
+                  </label>
                   <input
                     type="number"
                     min={250}
                     max={60000}
                     step={250}
                     defaultValue={host.probe.intervalMs}
-                    onBlur={(e) => void window.orb.updateHost(host.id, { probe: { ...host.probe, intervalMs: Math.max(250, Number(e.target.value) || 3000) } })}
+                    onBlur={(e) =>
+                      void window.orb.updateHost(host.id, {
+                        probe: { ...host.probe, intervalMs: Math.max(250, Number(e.target.value) || 3000) },
+                      })
+                    }
                     className="w-full h-8 px-2 rounded border text-xs font-mono-tabular"
                     style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
                   />
@@ -784,31 +846,49 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
 
               <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Timeout ms</label>
+                  <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                    Timeout ms
+                  </label>
                   <input
                     type="number"
                     defaultValue={host.probe.timeoutMs}
-                    onBlur={(e) => void window.orb.updateHost(host.id, { probe: { ...host.probe, timeoutMs: Math.max(200, Number(e.target.value) || 1000) } })}
+                    onBlur={(e) =>
+                      void window.orb.updateHost(host.id, {
+                        probe: { ...host.probe, timeoutMs: Math.max(200, Number(e.target.value) || 1000) },
+                      })
+                    }
                     className="w-full h-8 px-2 rounded border text-xs font-mono-tabular"
                     style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Payload B</label>
+                  <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                    Payload B
+                  </label>
                   <input
                     type="number"
                     defaultValue={host.probe.payloadSize}
-                    onBlur={(e) => void window.orb.updateHost(host.id, { probe: { ...host.probe, payloadSize: Math.max(0, Number(e.target.value) || 32) } })}
+                    onBlur={(e) =>
+                      void window.orb.updateHost(host.id, {
+                        probe: { ...host.probe, payloadSize: Math.max(0, Number(e.target.value) || 32) },
+                      })
+                    }
                     className="w-full h-8 px-2 rounded border text-xs font-mono-tabular"
                     style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>TTL</label>
+                  <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                    TTL
+                  </label>
                   <input
                     type="number"
                     defaultValue={host.probe.ttl}
-                    onBlur={(e) => void window.orb.updateHost(host.id, { probe: { ...host.probe, ttl: Math.max(1, Math.min(255, Number(e.target.value) || 128)) } })}
+                    onBlur={(e) =>
+                      void window.orb.updateHost(host.id, {
+                        probe: { ...host.probe, ttl: Math.max(1, Math.min(255, Number(e.target.value) || 128)) },
+                      })
+                    }
                     className="w-full h-8 px-2 rounded border text-xs font-mono-tabular"
                     style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
                   />
@@ -817,11 +897,15 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
 
               {host.probe.mode === 'tcp' && (
                 <div>
-                  <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>TCP Port</label>
+                  <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                    TCP Port
+                  </label>
                   <input
                     type="number"
                     defaultValue={host.probe.tcpPort || 443}
-                    onBlur={(e) => void window.orb.updateHost(host.id, { probe: { ...host.probe, tcpPort: Number(e.target.value) || 443 } })}
+                    onBlur={(e) =>
+                      void window.orb.updateHost(host.id, { probe: { ...host.probe, tcpPort: Number(e.target.value) || 443 } })
+                    }
                     className="w-full h-8 px-2 rounded border text-xs font-mono-tabular"
                     style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
                   />
@@ -830,7 +914,9 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
 
               {host.probe.mode === 'http' && (
                 <div>
-                  <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>HTTP(S) URL</label>
+                  <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                    HTTP(S) URL
+                  </label>
                   <input
                     defaultValue={host.probe.httpUrl || `https://${host.ip}`}
                     onBlur={(e) => void window.orb.updateHost(host.id, { probe: { ...host.probe, httpUrl: e.target.value } })}
@@ -841,7 +927,9 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
               )}
 
               <div>
-                <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Bind Source Adapter IP</label>
+                <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                  Bind Source Adapter IP
+                </label>
                 <select
                   value={host.probe.sourceIp || ''}
                   onChange={(e) => void window.orb.updateHost(host.id, { probe: { ...host.probe, sourceIp: e.target.value || undefined } })}
@@ -850,7 +938,9 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
                 >
                   <option value="">Automatic</option>
                   {activeIps.map((a) => (
-                    <option key={a.ip} value={a.ip}>{a.label}</option>
+                    <option key={a.ip} value={a.ip}>
+                      {a.label}
+                    </option>
                   ))}
                 </select>
               </div>
@@ -880,13 +970,18 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
         </div>
 
         {/* Custom Alias, Device Class, Tags & Notes */}
-        <div className="rounded-xl border p-3 space-y-2.5 text-xs" style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}>
+        <div
+          className="rounded-xl border p-3 space-y-2.5 text-xs"
+          style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+        >
           <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--orb-text-muted)' }}>
             Annotation & Classification
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Custom Alias</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Custom Alias
+              </label>
               <input
                 value={alias}
                 onChange={(e) => setAlias(e.target.value)}
@@ -897,7 +992,9 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
               />
             </div>
             <div>
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Device Class</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Device Class
+              </label>
               <select
                 value={deviceClass}
                 onChange={(e) => {
@@ -909,13 +1006,17 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
                 style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
               >
                 {DEVICE_CLASSES.map((dc) => (
-                  <option key={dc} value={dc}>{deviceClassLabel(dc)}</option>
+                  <option key={dc} value={dc}>
+                    {deviceClassLabel(dc)}
+                  </option>
                 ))}
               </select>
             </div>
           </div>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Tags (comma separated)</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Tags (comma separated)
+            </label>
             <input
               value={tagsInput}
               onChange={(e) => setTagsInput(e.target.value)}
@@ -926,7 +1027,9 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
             />
           </div>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Operator Notes</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Operator Notes
+            </label>
             <textarea
               rows={2}
               value={notes}

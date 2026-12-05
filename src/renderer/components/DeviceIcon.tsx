@@ -19,10 +19,7 @@ import {
 } from 'lucide-react';
 import type { DeviceClass } from '@shared/types';
 
-export const DeviceIcon: React.FC<{ deviceClass: DeviceClass; className?: string }> = ({
-  deviceClass,
-  className = 'w-4 h-4',
-}) => {
+export const DeviceIcon: React.FC<{ deviceClass: DeviceClass; className?: string }> = ({ deviceClass, className = 'w-4 h-4' }) => {
   switch (deviceClass) {
     case 'router':
       return <Router className={className} />;

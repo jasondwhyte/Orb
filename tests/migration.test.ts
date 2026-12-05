@@ -15,14 +15,28 @@ describe('database migration from v0.1.0', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orb-migrate-'));
     dirs.push(dir);
     const raw = new DatabaseSync(path.join(dir, 'orb.db'));
-    raw.exec('CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE networks (id TEXT PRIMARY KEY, json TEXT NOT NULL);');
+    raw.exec(
+      'CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE networks (id TEXT PRIMARY KEY, json TEXT NOT NULL);',
+    );
     const net = (id: string, extra: object) =>
-      JSON.stringify({ id, name: id, kind: 'local', cidr: '192.168.1.0/24', color: '#fff', enabled: true, scanStatus: 'idle', scanProgress: 0, ...extra });
+      JSON.stringify({
+        id,
+        name: id,
+        kind: 'local',
+        cidr: '192.168.1.0/24',
+        color: '#fff',
+        enabled: true,
+        scanStatus: 'idle',
+        scanProgress: 0,
+        ...extra,
+      });
     const insert = raw.prepare('INSERT INTO networks(id, json) VALUES(?, ?)');
     insert.run('net-nic-old-default', net('net-nic-old-default', { isSystemManaged: true, autoScanMinutes: 10 }));
     insert.run('net-nic-user-choice', net('net-nic-user-choice', { isSystemManaged: true, autoScanMinutes: 30 }));
     insert.run('net-custom', net('net-custom', { isSystemManaged: false, autoScanMinutes: 10 }));
-    raw.prepare('INSERT INTO kv(key, value) VALUES(?, ?)').run('settings', JSON.stringify({ ...DEFAULT_SETTINGS, autoDiscoverOnStartup: true }));
+    raw
+      .prepare('INSERT INTO kv(key, value) VALUES(?, ?)')
+      .run('settings', JSON.stringify({ ...DEFAULT_SETTINGS, autoDiscoverOnStartup: true }));
     raw.close();
 
     const db = new OrbDatabase(dir);

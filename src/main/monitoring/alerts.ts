@@ -230,9 +230,7 @@ export class AlertEngine {
   ): void {
     if (isHostSilenced(host)) return;
     const displayName = host.alias || host.hostname || host.ip;
-    const matchingRules = this.rules.filter(
-      (r) => r.enabled && r.condition === type && (!r.networkId || r.networkId === host.networkId),
-    );
+    const matchingRules = this.rules.filter((r) => r.enabled && r.condition === type && (!r.networkId || r.networkId === host.networkId));
 
     if (matchingRules.length === 0) return;
 

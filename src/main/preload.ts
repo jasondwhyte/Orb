@@ -79,7 +79,13 @@ export interface OrbApi {
     dontFragment?: boolean;
     count?: number;
   }) => Promise<NativePingResult[]>;
-  startTrace: (params: { target: string; sourceIp?: string; maxHops?: number; intervalMs?: number; payloadSize?: number }) => Promise<TraceSessionState>;
+  startTrace: (params: {
+    target: string;
+    sourceIp?: string;
+    maxHops?: number;
+    intervalMs?: number;
+    payloadSize?: number;
+  }) => Promise<TraceSessionState>;
   stopTrace: (sessionId: string) => Promise<void>;
   runPathMtu: (params: { target: string; sourceIp?: string; maxMtu?: number }) => Promise<PathMtuResult>;
   runHttpProbe: (url: string, timeoutMs?: number) => Promise<HttpTimingResult>;
@@ -102,7 +108,11 @@ export interface OrbApi {
   exportReport: (req: ExportRequest) => Promise<{ saved: boolean; filePath?: string }>;
 
   // Windows Native Launchers & Window Controls
-  launchTool: (params: { tool: 'rdp' | 'ssh' | 'smb' | 'http' | 'https'; target: string; port?: number }) => Promise<{ ok: boolean; error?: string }>;
+  launchTool: (params: {
+    tool: 'rdp' | 'ssh' | 'smb' | 'http' | 'https';
+    target: string;
+    port?: number;
+  }) => Promise<{ ok: boolean; error?: string }>;
   windowMinimize: () => Promise<void>;
   windowToggleMaximize: () => Promise<boolean>;
   windowClose: () => Promise<void>;

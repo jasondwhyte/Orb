@@ -251,12 +251,7 @@ export interface OrbEvent {
 }
 
 export type AlertConditionType =
-  | 'host_offline'
-  | 'latency_above'
-  | 'loss_above'
-  | 'new_unknown_device'
-  | 'mac_changed'
-  | 'tls_expiring_days';
+  'host_offline' | 'latency_above' | 'loss_above' | 'new_unknown_device' | 'mac_changed' | 'tls_expiring_days';
 
 export interface AlertRule {
   id: string;

@@ -81,9 +81,7 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   handle('orb:network:add', (_ev, input: unknown) => observatory.addNetwork(validateNetworkInput(input)));
   handle('orb:network:update', (_ev, id: string, patch: unknown) => observatory.updateNetwork(id, validateNetworkPatch(patch)));
   handle('orb:network:delete', (_ev, id: string) => observatory.deleteNetwork(id));
-  handle('orb:network:scan', (_ev, networkId: string, options?: Partial<DiscoveryOptions>) =>
-    observatory.scanNetwork(networkId, options),
-  );
+  handle('orb:network:scan', (_ev, networkId: string, options?: Partial<DiscoveryOptions>) => observatory.scanNetwork(networkId, options));
   handle('orb:network:scanAll', (_ev, options?: Partial<DiscoveryOptions>) => observatory.scanAllNetworks(options));
   handle('orb:network:cancelScan', (_ev, networkId: unknown) => typeof networkId === 'string' && observatory.cancelScan(networkId));
 

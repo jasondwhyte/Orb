@@ -1,27 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  ArrowDown,
-  ArrowUp,
-  Compass,
-  Cpu,
-  Globe,
-  Play,
-  Plus,
-  Radar,
-  RefreshCw,
-  Shield,
-  Sliders,
-  Square,
-  Trash2,
-  Wifi,
-} from 'lucide-react';
-import type {
-  AppSettings,
-  DiscoveryOptions,
-  DiscoveryProfileId,
-  NetworkAdapterInfo,
-  NetworkGroup,
-} from '@shared/types';
+import { ArrowDown, ArrowUp, Compass, Cpu, Globe, Play, Plus, Radar, RefreshCw, Shield, Sliders, Square, Trash2, Wifi } from 'lucide-react';
+import type { AppSettings, DiscoveryOptions, DiscoveryProfileId, NetworkAdapterInfo, NetworkGroup } from '@shared/types';
 import { formatBps, formatBytes, formatRelativeTime } from '../utils/format';
 
 const NicSparkline: React.FC<{ rx: number[]; tx: number[] }> = ({ rx, tx }) => {
@@ -294,7 +273,9 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
                 />
                 <div className="min-w-0">
                   <div className="text-xs font-medium">{eng.label}</div>
-                  <div className="text-[10.5px]" style={{ color: 'var(--orb-text-dim)' }}>{eng.sub}</div>
+                  <div className="text-[10.5px]" style={{ color: 'var(--orb-text-dim)' }}>
+                    {eng.sub}
+                  </div>
                 </div>
               </label>
             );
@@ -304,7 +285,9 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
         {/* Low-level Engine Tuning */}
         <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5 pt-2 border-t text-xs" style={{ borderColor: 'var(--orb-border)' }}>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Port Preset</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Port Preset
+            </label>
             <select
               value={opts.portPreset}
               onChange={(e) => setOpts((p) => ({ ...p, portPreset: e.target.value as DiscoveryOptions['portPreset'] }))}
@@ -321,7 +304,9 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
 
           {opts.portPreset === 'custom' && (
             <div className="col-span-2">
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Custom Ports (CSV)</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Custom Ports (CSV)
+              </label>
               <input
                 value={customPortsText}
                 onChange={(e) => setCustomPortsText(e.target.value)}
@@ -332,7 +317,9 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
           )}
 
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Timeout (ms)</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Timeout (ms)
+            </label>
             <input
               type="number"
               min={200}
@@ -346,7 +333,9 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
           </div>
 
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Payload Bytes</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Payload Bytes
+            </label>
             <input
               type="number"
               min={0}
@@ -359,7 +348,9 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
           </div>
 
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Concurrency</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Concurrency
+            </label>
             <input
               type="number"
               min={8}
@@ -397,7 +388,10 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: net.color, boxShadow: `0 0 10px ${net.color}88` }} />
+                  <span
+                    className="w-3 h-3 rounded-full shrink-0"
+                    style={{ backgroundColor: net.color, boxShadow: `0 0 10px ${net.color}88` }}
+                  />
                   <div className="min-w-0">
                     <div className="text-sm font-semibold truncate">{net.name}</div>
                     <div className="text-[11px] font-mono-tabular" style={{ color: 'var(--orb-text-muted)' }}>
@@ -444,12 +438,18 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
                 <div className="space-y-1">
                   <div className="text-[11px] text-indigo-300 font-mono-tabular">{net.scanStage || 'Scanning…'}</div>
                   <div className="h-1.5 w-full rounded-full overflow-hidden bg-slate-800">
-                    <div className="h-full rounded-full transition-all duration-300" style={{ width: `${net.scanProgress}%`, backgroundColor: net.color }} />
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{ width: `${net.scanProgress}%`, backgroundColor: net.color }}
+                    />
                   </div>
                 </div>
               )}
 
-              <div className="flex items-center justify-between text-[11px] pt-1 border-t" style={{ borderColor: 'var(--orb-border)', color: 'var(--orb-text-dim)' }}>
+              <div
+                className="flex items-center justify-between text-[11px] pt-1 border-t"
+                style={{ borderColor: 'var(--orb-border)', color: 'var(--orb-text-dim)' }}
+              >
                 <span>Last sweep: {formatRelativeTime(net.lastScanAt)}</span>
                 <div className="flex items-center gap-3">
                   <select
@@ -538,21 +538,34 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
                   <NicSparkline rx={nic.rxHistory || []} tx={nic.txHistory || []} />
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono-tabular pt-2 border-t" style={{ borderColor: 'var(--orb-border)' }}>
+                <div
+                  className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono-tabular pt-2 border-t"
+                  style={{ borderColor: 'var(--orb-border)' }}
+                >
                   <div>
-                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>IPv4 / CIDR</div>
+                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>
+                      IPv4 / CIDR
+                    </div>
                     <div className="truncate">{nic.ipv4[0] ? `${nic.ipv4[0].address}/${nic.ipv4[0].prefixLength}` : '—'}</div>
                   </div>
                   <div>
-                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>Gateway</div>
+                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>
+                      Gateway
+                    </div>
                     <div className="truncate">{nic.gateways[0] || '—'}</div>
                   </div>
                   <div>
-                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>Link / MTU</div>
-                    <div>{nic.speedBps > 0 ? formatBps(nic.speedBps) : '—'} · {nic.mtu}</div>
+                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>
+                      Link / MTU
+                    </div>
+                    <div>
+                      {nic.speedBps > 0 ? formatBps(nic.speedBps) : '—'} · {nic.mtu}
+                    </div>
                   </div>
                   <div>
-                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>MAC</div>
+                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>
+                      MAC
+                    </div>
                     <div className="truncate">{nic.mac || 'Tunnel'}</div>
                   </div>
                 </div>

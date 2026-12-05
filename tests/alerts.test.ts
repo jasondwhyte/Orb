@@ -25,7 +25,13 @@ function makeHost(overrides: Partial<HostRecord> = {}): HostRecord {
   };
 }
 
-const sample = (rttMs: number | null): ProbeSample => ({ t: Date.now(), ok: rttMs !== null, rttMs, status: rttMs === null ? 'TimedOut' : 'Success', mode: 'icmp' });
+const sample = (rttMs: number | null): ProbeSample => ({
+  t: Date.now(),
+  ok: rttMs !== null,
+  rttMs,
+  status: rttMs === null ? 'TimedOut' : 'Success',
+  mode: 'icmp',
+});
 
 describe('AlertEngine telemetry rules', () => {
   let h: Harness;
@@ -109,7 +115,10 @@ describe('AlertEngine telemetry rules', () => {
 
     it('logs alerts during quiet hours but holds back toasts and sounds', () => {
       // 12:00 UTC is inside 00:00-23:59 local whatever the test machine's zone.
-      h.observatory.updateSettings({ soundEnabled: true, quietHours: { enabled: true, start: '00:00', end: '23:59', allowCritical: false } });
+      h.observatory.updateSettings({
+        soundEnabled: true,
+        quietHours: { enabled: true, start: '00:00', end: '23:59', allowCritical: false },
+      });
       goDown(makeHost());
       const [down] = h.fired;
       expect(down.event.kind).toBe('host_down');
@@ -118,7 +127,10 @@ describe('AlertEngine telemetry rules', () => {
     });
 
     it('lets critical alerts through quiet hours when asked', () => {
-      h.observatory.updateSettings({ soundEnabled: true, quietHours: { enabled: true, start: '00:00', end: '23:59', allowCritical: true } });
+      h.observatory.updateSettings({
+        soundEnabled: true,
+        quietHours: { enabled: true, start: '00:00', end: '23:59', allowCritical: true },
+      });
       goDown(makeHost()); // default offline rule is critical
       expect(h.fired[0].event.severity).toBe('critical');
       expect(h.fired[0].toast).toBe(true);

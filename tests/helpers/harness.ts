@@ -10,7 +10,14 @@ import { AlertEngine } from '../../src/main/monitoring/alerts';
 import { ObservatoryManager } from '../../src/main/discovery/manager';
 import { MonitorScheduler } from '../../src/main/monitoring/scheduler';
 import type { NativeBridge } from '../../src/main/nativeBridge';
-import type { DiscoveryOptions, NativeArpEntry, NativeNeighborEntry, NativePingResult, NetworkAdapterInfo, OrbEvent } from '../../src/shared/types';
+import type {
+  DiscoveryOptions,
+  NativeArpEntry,
+  NativeNeighborEntry,
+  NativePingResult,
+  NetworkAdapterInfo,
+  OrbEvent,
+} from '../../src/shared/types';
 
 type PingSpec = string | { id?: string; target: string };
 
@@ -70,7 +77,7 @@ export class FakeNative {
         alive: ok,
         status: ok ? 'Success' : 'TimedOut',
         statusCode: ok ? 0 : 11010,
-        rttMs: ok ? this.rttMs.get(target) ?? 2 : null,
+        rttMs: ok ? (this.rttMs.get(target) ?? 2) : null,
         kernelRttMs: null,
         responderIp: ok ? target : null,
         responderTtl: ok ? 64 : null,
@@ -165,7 +172,13 @@ export function createHarness(): Harness {
     (event, toast, sound) => fired.push({ event, toast, sound }),
   );
   const bridge = native as unknown as NativeBridge;
-  observatory = new ObservatoryManager(bridge, db, alerts, () => {}, () => {});
+  observatory = new ObservatoryManager(
+    bridge,
+    db,
+    alerts,
+    () => {},
+    () => {},
+  );
   observatory.updateSettings({ discoveryDefaults: { ...observatory.getSettings().discoveryDefaults, ...OFFLINE_DISCOVERY } });
   const scheduler = new MonitorScheduler(bridge, db, alerts, observatory, () => {});
 

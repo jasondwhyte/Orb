@@ -12,7 +12,17 @@ import type {
   ProbeConfig,
   SnapshotDiff,
 } from '../../shared/types';
-import { expandTargets, ipInCidr, ipv6Rank, isApipaIpv4, isTailscaleIp, isValidIpv4, parseCidr, SCAN_ADDRESS_LIMIT, smartScanCidr } from '../../shared/cidr';
+import {
+  expandTargets,
+  ipInCidr,
+  ipv6Rank,
+  isApipaIpv4,
+  isTailscaleIp,
+  isValidIpv4,
+  parseCidr,
+  SCAN_ADDRESS_LIMIT,
+  smartScanCidr,
+} from '../../shared/cidr';
 import { inferDeviceClass, lookupVendor } from '../../shared/oui';
 import type { NativeBridge } from '../nativeBridge';
 import type { OrbDatabase } from '../storage/database';
@@ -353,10 +363,28 @@ export class ObservatoryManager {
 
       // Seed high-signal multi-protocol WAN monitors
       const wanSeeds: Array<{ ip: string; alias: string; hostname: string; probe: Partial<ProbeConfig>; vendor: string }> = [
-        { ip: '1.1.1.1', alias: 'Cloudflare Edge', hostname: 'one.one.one.one', probe: { mode: 'icmp', intervalMs: 2000 }, vendor: 'Cloudflare' },
-        { ip: '8.8.8.8', alias: 'Google Public DNS', hostname: 'dns.google', probe: { mode: 'dns', intervalMs: 4000, dnsQueryDomain: 'google.com', dnsRecordType: 'A' }, vendor: 'Google' },
+        {
+          ip: '1.1.1.1',
+          alias: 'Cloudflare Edge',
+          hostname: 'one.one.one.one',
+          probe: { mode: 'icmp', intervalMs: 2000 },
+          vendor: 'Cloudflare',
+        },
+        {
+          ip: '8.8.8.8',
+          alias: 'Google Public DNS',
+          hostname: 'dns.google',
+          probe: { mode: 'dns', intervalMs: 4000, dnsQueryDomain: 'google.com', dnsRecordType: 'A' },
+          vendor: 'Google',
+        },
         { ip: '9.9.9.9', alias: 'Quad9 Security', hostname: 'dns9.quad9.net', probe: { mode: 'icmp', intervalMs: 3000 }, vendor: 'Quad9' },
-        { ip: 'github.com', alias: 'GitHub HTTPS', hostname: 'github.com', probe: { mode: 'http', intervalMs: 5000, httpUrl: 'https://github.com', httpExpectedStatus: 200 }, vendor: 'GitHub' },
+        {
+          ip: 'github.com',
+          alias: 'GitHub HTTPS',
+          hostname: 'github.com',
+          probe: { mode: 'http', intervalMs: 5000, httpUrl: 'https://github.com', httpExpectedStatus: 200 },
+          vendor: 'GitHub',
+        },
       ];
 
       for (const seed of wanSeeds) {
@@ -399,16 +427,21 @@ export class ObservatoryManager {
         const isGw = net.gatewayIp === row.ip;
         const vendor = lookupVendor(row.mac);
         const cls = inferDeviceClass({ ip: row.ip, isGateway: isGw, mac: row.mac, vendor });
-        this.upsertHost(net.id, row.ip, {
-          mac: row.mac,
-          vendor,
-          deviceClass: cls.deviceClass,
-          osGuess: cls.osGuess,
-          alias: isGw ? `${net.name} Gateway` : undefined,
-          trusted: isGw,
-          pinned: isGw,
-          discoveredBy: ['arp'],
-        }, { matchByMac: unique.has(row.mac.toUpperCase()) });
+        this.upsertHost(
+          net.id,
+          row.ip,
+          {
+            mac: row.mac,
+            vendor,
+            deviceClass: cls.deviceClass,
+            osGuess: cls.osGuess,
+            alias: isGw ? `${net.name} Gateway` : undefined,
+            trusted: isGw,
+            pinned: isGw,
+            discoveredBy: ['arp'],
+          },
+          { matchByMac: unique.has(row.mac.toUpperCase()) },
+        );
       }
     } catch {
       // ignore
@@ -748,7 +781,10 @@ export class ObservatoryManager {
     }
 
     // Re-evaluate device class if we got better info and user didn't lock a custom class
-    if (!merged.deviceClassLocked && (merged.deviceClass === 'unknown' || patch.ports || patch.mdnsServices || patch.ssdpInfo || patch.netbiosInfo)) {
+    if (
+      !merged.deviceClassLocked &&
+      (merged.deviceClass === 'unknown' || patch.ports || patch.mdnsServices || patch.ssdpInfo || patch.netbiosInfo)
+    ) {
       const cls = inferDeviceClass({
         ip: merged.ip,
         isGateway: net?.gatewayIp === merged.ip,
@@ -808,7 +844,11 @@ export class ObservatoryManager {
       if (!ipsByMac.has(m)) ipsByMac.set(m, new Set());
       ipsByMac.get(m)!.add(e.ip);
     }
-    return new Set(Array.from(ipsByMac.entries()).filter(([, ips]) => ips.size === 1).map(([m]) => m));
+    return new Set(
+      Array.from(ipsByMac.entries())
+        .filter(([, ips]) => ips.size === 1)
+        .map(([m]) => m),
+    );
   }
 
   public updateHost(id: string, patch: Partial<HostRecord>): HostRecord | null {
@@ -920,7 +960,19 @@ export class ObservatoryManager {
     };
 
     setProgress(5, 'Initializing discovery engines...');
-    const foundIps = new Map<string, { mac?: string; rttMs?: number | null; ttl?: number | null; sources: Set<string>; hostname?: string; mdnsServices?: string[]; ssdp?: HostRecord['ssdpInfo']; netbios?: HostRecord['netbiosInfo'] }>();
+    const foundIps = new Map<
+      string,
+      {
+        mac?: string;
+        rttMs?: number | null;
+        ttl?: number | null;
+        sources: Set<string>;
+        hostname?: string;
+        mdnsServices?: string[];
+        ssdp?: HostRecord['ssdpInfo'];
+        netbios?: HostRecord['netbiosInfo'];
+      }
+    >();
 
     const touch = (ip: string, source: string) => {
       if (!foundIps.has(ip)) foundIps.set(ip, { sources: new Set() });
@@ -1015,7 +1067,9 @@ export class ObservatoryManager {
         const full = parseCidr(net.cidr);
         const scoped = parseCidr(scanCidr);
         if (full && scoped && scanCidr !== net.cidr) {
-          limitNotes.push(`Swept only ${scanCidr} around this PC's address; the full ${net.cidr} has ${full.hostCount.toLocaleString('en-US')} addresses.`);
+          limitNotes.push(
+            `Swept only ${scanCidr} around this PC's address; the full ${net.cidr} has ${full.hostCount.toLocaleString('en-US')} addresses.`,
+          );
         }
         if (scoped && scoped.hostCount > targetIps.length) {
           limitNotes.push(
@@ -1157,7 +1211,11 @@ export class ObservatoryManager {
           const slice = discoveredIpList.slice(i, i + batchSize);
           await Promise.all(
             slice.map(async (ip) => {
-              const open = await scanHostPorts(ip, ports, { timeoutMs: 360, inspectHttp: opts.profile === 'deep' || ports.length <= 15, concurrency: 12 });
+              const open = await scanHostPorts(ip, ports, {
+                timeoutMs: 360,
+                inspectHttp: opts.profile === 'deep' || ports.length <= 15,
+                concurrency: 12,
+              });
               portMap.set(ip, open);
             }),
           );
@@ -1189,20 +1247,25 @@ export class ObservatoryManager {
 
         const matchByMac = Boolean(rec.mac && identifiable.has(rec.mac.toUpperCase()));
         const existedBefore = Boolean(this.findHost(net.id, ip, rec.mac, matchByMac));
-        const { host, isNew, macChanged } = this.upsertHost(net.id, ip, {
-          mac: rec.mac,
-          vendor,
-          hostname: rec.hostname,
-          alias: isGw && !existedBefore ? `${net.name} Gateway` : undefined,
-          deviceClass: cls.deviceClass,
-          osGuess: cls.osGuess,
-          status: rec.rttMs !== undefined && rec.rttMs !== null ? 'online' : existedBefore ? undefined : 'online',
-          discoveredBy: Array.from(rec.sources),
-          mdnsServices: rec.mdnsServices,
-          ssdpInfo: rec.ssdp,
-          netbiosInfo: rec.netbios,
-          ports: openPorts,
-        }, { matchByMac });
+        const { host, isNew, macChanged } = this.upsertHost(
+          net.id,
+          ip,
+          {
+            mac: rec.mac,
+            vendor,
+            hostname: rec.hostname,
+            alias: isGw && !existedBefore ? `${net.name} Gateway` : undefined,
+            deviceClass: cls.deviceClass,
+            osGuess: cls.osGuess,
+            status: rec.rttMs !== undefined && rec.rttMs !== null ? 'online' : existedBefore ? undefined : 'online',
+            discoveredBy: Array.from(rec.sources),
+            mdnsServices: rec.mdnsServices,
+            ssdpInfo: rec.ssdp,
+            netbiosInfo: rec.netbios,
+            ports: openPorts,
+          },
+          { matchByMac },
+        );
 
         if (rec.rttMs !== undefined && rec.rttMs !== null && host.stats.lastRttMs === null) {
           host.stats.lastRttMs = rec.rttMs;

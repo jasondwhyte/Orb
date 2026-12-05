@@ -8,7 +8,13 @@ import { formatUptime, summarizeRollups } from '../src/shared/rollups';
 import type { ProbeSample } from '../src/shared/types';
 
 const T0 = Date.UTC(2026, 11, 1, 10, 0, 0);
-const sample = (t: number, ok: boolean, rttMs: number | null = ok ? 10 : null): ProbeSample => ({ t, ok, rttMs, status: ok ? 'Success' : 'TimedOut', mode: 'icmp' });
+const sample = (t: number, ok: boolean, rttMs: number | null = ok ? 10 : null): ProbeSample => ({
+  t,
+  ok,
+  rttMs,
+  status: ok ? 'Success' : 'TimedOut',
+  mode: 'icmp',
+});
 
 describe('hourly rollups', () => {
   const dirs: string[] = [];

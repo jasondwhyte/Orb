@@ -1,14 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import {
-  Activity,
-  Gauge,
-  Globe,
-  Play,
-  Route,
-  Server,
-  Square,
-  Zap,
-} from 'lucide-react';
+import { Activity, Gauge, Globe, Play, Route, Server, Square, Zap } from 'lucide-react';
 import type {
   DnsBenchmarkEntry,
   HttpTimingResult,
@@ -185,7 +176,10 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-xl border" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+        <div
+          className="flex items-center gap-1 p-1 rounded-xl border"
+          style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+        >
           {(
             [
               { id: 'mtr', label: 'Continuous MTR', icon: Route },
@@ -234,7 +228,9 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
             style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
           >
             <div className="flex-1 min-w-[200px]">
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Destination IP or Hostname</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Destination IP or Hostname
+              </label>
               <input
                 value={traceTarget}
                 onChange={(e) => setTraceTarget(e.target.value)}
@@ -245,7 +241,9 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
             </div>
 
             <div className="w-48">
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Source Adapter</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Source Adapter
+              </label>
               <select
                 value={traceSourceIp}
                 onChange={(e) => setTraceSourceIp(e.target.value)}
@@ -254,13 +252,17 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
               >
                 <option value="">Auto Routing</option>
                 {activeIps.map((a) => (
-                  <option key={a.ip} value={a.ip}>{a.label}</option>
+                  <option key={a.ip} value={a.ip}>
+                    {a.label}
+                  </option>
                 ))}
               </select>
             </div>
 
             <div className="w-24">
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Max Hops</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Max Hops
+              </label>
               <input
                 type="number"
                 min={4}
@@ -273,7 +275,9 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
             </div>
 
             <div className="w-24">
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Bytes</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Bytes
+              </label>
               <input
                 type="number"
                 min={0}
@@ -310,10 +314,15 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
           >
             {traceState ? (
               <>
-                <div className="px-4 py-2.5 border-b flex items-center justify-between text-xs font-mono-tabular" style={{ borderColor: 'var(--orb-border)', backgroundColor: 'var(--orb-surface)' }}>
+                <div
+                  className="px-4 py-2.5 border-b flex items-center justify-between text-xs font-mono-tabular"
+                  style={{ borderColor: 'var(--orb-border)', backgroundColor: 'var(--orb-surface)' }}
+                >
                   <div className="flex items-center gap-3">
                     <span className={`w-2 h-2 rounded-full ${traceState.running ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
-                    <span>Target: <strong>{traceState.target}</strong> ({traceState.resolvedIp || 'resolving…'})</span>
+                    <span>
+                      Target: <strong>{traceState.target}</strong> ({traceState.resolvedIp || 'resolving…'})
+                    </span>
                     <span className={traceState.reached ? 'text-emerald-400' : 'text-amber-400'}>
                       {traceState.reached ? `REACHED (${traceState.hops.length} hops)` : 'TRACING…'}
                     </span>
@@ -324,7 +333,10 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
                 <div className="overflow-auto flex-1">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead className="sticky top-0" style={{ backgroundColor: 'var(--orb-surface)' }}>
-                      <tr className="border-b text-[10px] uppercase tracking-wider" style={{ borderColor: 'var(--orb-border)', color: 'var(--orb-text-dim)' }}>
+                      <tr
+                        className="border-b text-[10px] uppercase tracking-wider"
+                        style={{ borderColor: 'var(--orb-border)', color: 'var(--orb-text-dim)' }}
+                      >
                         <th className="py-2 px-3 w-12">Hop</th>
                         <th className="py-2 px-3">Router IP / Reverse DNS</th>
                         <th className="py-2 px-2 text-right">Loss %</th>
@@ -349,10 +361,16 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
                             className="border-b font-mono-tabular"
                             style={{
                               borderColor: 'var(--orb-border)',
-                              backgroundColor: isBottle ? 'rgba(245, 158, 11, 0.08)' : h.reached ? 'rgba(34, 211, 167, 0.06)' : 'transparent',
+                              backgroundColor: isBottle
+                                ? 'rgba(245, 158, 11, 0.08)'
+                                : h.reached
+                                  ? 'rgba(34, 211, 167, 0.06)'
+                                  : 'transparent',
                             }}
                           >
-                            <td className="py-2 px-3 font-semibold" style={{ color: 'var(--orb-text-dim)' }}>{h.hop}</td>
+                            <td className="py-2 px-3 font-semibold" style={{ color: 'var(--orb-text-dim)' }}>
+                              {h.hop}
+                            </td>
                             <td className="py-2 px-3">
                               <div className="flex items-center gap-2">
                                 <span className={h.ip ? 'text-slate-100' : 'text-slate-500'}>{h.ip || '* * * (No ICMP Reply)'}</span>
@@ -387,7 +405,9 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
                             <td className={`py-2 px-2 text-right font-semibold ${h.lossPct > 5 ? 'text-rose-400' : 'text-emerald-400'}`}>
                               {h.lossPct}%
                             </td>
-                            <td className="py-2 px-2 text-right" style={{ color: 'var(--orb-text-muted)' }}>{h.sent}</td>
+                            <td className="py-2 px-2 text-right" style={{ color: 'var(--orb-text-muted)' }}>
+                              {h.sent}
+                            </td>
                             <td className="py-2 px-2 text-right font-semibold text-cyan-300">{formatRttShort(h.lastRttMs)}</td>
                             <td className="py-2 px-2 text-right text-emerald-400/90">{formatRttShort(h.bestRttMs)}</td>
                             <td className="py-2 px-2 text-right">{formatRttShort(h.avgRttMs)}</td>
@@ -420,7 +440,8 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
                 <Route className="w-10 h-10 text-cyan-400/70 mb-2" />
                 <div className="text-sm font-semibold">Launch a Continuous MTR Path Trace</div>
                 <p className="text-xs mt-1 max-w-md" style={{ color: 'var(--orb-text-muted)' }}>
-                  Uses parallel Win32 ICMP TTL probing to illuminate every router hop, detect ISP bottlenecks, and monitor live per-hop jitter &amp; packet loss.
+                  Uses parallel Win32 ICMP TTL probing to illuminate every router hop, detect ISP bottlenecks, and monitor live per-hop
+                  jitter &amp; packet loss.
                 </p>
               </div>
             )}
@@ -437,7 +458,9 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
             style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
           >
             <div className="flex-1 min-w-[220px]">
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Target IP or Hostname</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Target IP or Hostname
+              </label>
               <input
                 value={mtuTarget}
                 onChange={(e) => setMtuTarget(e.target.value)}
@@ -446,7 +469,9 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
               />
             </div>
             <div className="w-40">
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Max MTU Ceiling</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Max MTU Ceiling
+              </label>
               <select
                 value={mtuMax}
                 onChange={(e) => setMtuMax(Number(e.target.value))}
@@ -472,16 +497,28 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
             <div className="space-y-4">
               <div className="grid grid-cols-3 gap-3">
                 <div className="rounded-2xl border p-4" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
-                  <div className="text-[10.5px] uppercase tracking-wider" style={{ color: 'var(--orb-text-dim)' }}>Discovered Path MTU</div>
-                  <div className="text-2xl font-bold font-mono-tabular text-emerald-400 mt-1">{mtuResult.mtu ?? 'Failed'} <span className="text-xs font-normal text-slate-400">bytes</span></div>
+                  <div className="text-[10.5px] uppercase tracking-wider" style={{ color: 'var(--orb-text-dim)' }}>
+                    Discovered Path MTU
+                  </div>
+                  <div className="text-2xl font-bold font-mono-tabular text-emerald-400 mt-1">
+                    {mtuResult.mtu ?? 'Failed'} <span className="text-xs font-normal text-slate-400">bytes</span>
+                  </div>
                 </div>
                 <div className="rounded-2xl border p-4" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
-                  <div className="text-[10.5px] uppercase tracking-wider" style={{ color: 'var(--orb-text-dim)' }}>Max ICMP Payload (DF=1)</div>
-                  <div className="text-2xl font-bold font-mono-tabular text-cyan-400 mt-1">{mtuResult.payloadSize ?? '—'} <span className="text-xs font-normal text-slate-400">bytes</span></div>
+                  <div className="text-[10.5px] uppercase tracking-wider" style={{ color: 'var(--orb-text-dim)' }}>
+                    Max ICMP Payload (DF=1)
+                  </div>
+                  <div className="text-2xl font-bold font-mono-tabular text-cyan-400 mt-1">
+                    {mtuResult.payloadSize ?? '—'} <span className="text-xs font-normal text-slate-400">bytes</span>
+                  </div>
                 </div>
                 <div className="rounded-2xl border p-4" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
-                  <div className="text-[10.5px] uppercase tracking-wider" style={{ color: 'var(--orb-text-dim)' }}>Recommended TCP MSS</div>
-                  <div className="text-2xl font-bold font-mono-tabular text-indigo-400 mt-1">{mtuResult.mss ?? '—'} <span className="text-xs font-normal text-slate-400">bytes</span></div>
+                  <div className="text-[10.5px] uppercase tracking-wider" style={{ color: 'var(--orb-text-dim)' }}>
+                    Recommended TCP MSS
+                  </div>
+                  <div className="text-2xl font-bold font-mono-tabular text-indigo-400 mt-1">
+                    {mtuResult.mss ?? '—'} <span className="text-xs font-normal text-slate-400">bytes</span>
+                  </div>
                 </div>
               </div>
 
@@ -496,7 +533,9 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
                       className="flex items-center justify-between px-3 py-2 rounded-lg border"
                       style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
                     >
-                      <span>Step {idx + 1}: MTU <strong>{s.mtu}</strong> (payload {s.payloadSize}B + 28B hdr)</span>
+                      <span>
+                        Step {idx + 1}: MTU <strong>{s.mtu}</strong> (payload {s.payloadSize}B + 28B hdr)
+                      </span>
                       <span className={s.ok ? 'text-emerald-400' : 'text-rose-400'}>
                         {s.ok ? `PASS · ${formatRtt(s.rttMs)}` : `BLOCKED (${s.status})`}
                       </span>
@@ -513,7 +552,10 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
       {tab === 'workbench' && (
         <div className="flex-1 overflow-y-auto grid grid-cols-1 xl:grid-cols-2 gap-4">
           {/* Custom ICMP Burst */}
-          <div className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+          <div
+            className="rounded-2xl border p-4 space-y-3"
+            style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+          >
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
                 <Zap className="w-4 h-4 text-emerald-400" /> Custom Win32 ICMP Burst
@@ -576,8 +618,13 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
             {pingResults.length > 0 && (
               <div className="space-y-1 font-mono-tabular text-[11px] max-h-52 overflow-y-auto pt-1">
                 {pingResults.map((r, i) => (
-                  <div key={i} className="flex items-center justify-between px-2.5 py-1.5 rounded bg-slate-900/50 border border-slate-800/80">
-                    <span>#{i + 1} → {r.resolvedIp || r.target} ({r.bytes}B, TTL={r.responderTtl ?? '—'})</span>
+                  <div
+                    key={i}
+                    className="flex items-center justify-between px-2.5 py-1.5 rounded bg-slate-900/50 border border-slate-800/80"
+                  >
+                    <span>
+                      #{i + 1} → {r.resolvedIp || r.target} ({r.bytes}B, TTL={r.responderTtl ?? '—'})
+                    </span>
                     <span className={r.alive ? 'text-emerald-400 font-semibold' : 'text-rose-400'}>
                       {r.alive ? formatRtt(r.rttMs) : r.status}
                     </span>
@@ -588,7 +635,10 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
           </div>
 
           {/* HTTP(S) Timing Waterfall & TLS Inspector */}
-          <div className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+          <div
+            className="rounded-2xl border p-4 space-y-3"
+            style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+          >
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
                 <Globe className="w-4 h-4 text-cyan-400" /> HTTP(S) Timing &amp; TLS Inspector
@@ -614,7 +664,9 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
                   <span className={httpResult.ok ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
                     {httpResult.statusCode ? `HTTP ${httpResult.statusCode} ${httpResult.statusMessage || ''}` : httpResult.error}
                   </span>
-                  <span>Total: <strong>{formatRtt(httpResult.totalMs)}</strong></span>
+                  <span>
+                    Total: <strong>{formatRtt(httpResult.totalMs)}</strong>
+                  </span>
                 </div>
                 {/* Stacked Timing Bar */}
                 <div className="h-3 w-full rounded-full overflow-hidden flex bg-slate-900">
@@ -634,14 +686,31 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
                   ))}
                 </div>
                 <div className="grid grid-cols-4 gap-1.5 text-[10.5px] font-mono-tabular text-center">
-                  <div className="p-1.5 rounded bg-slate-900/50"><div className="text-sky-400">DNS</div>{formatRttShort(httpResult.dnsMs)}</div>
-                  <div className="p-1.5 rounded bg-slate-900/50"><div className="text-emerald-400">TCP</div>{formatRttShort(httpResult.tcpMs)}</div>
-                  <div className="p-1.5 rounded bg-slate-900/50"><div className="text-violet-400">TLS</div>{formatRttShort(httpResult.tlsMs)}</div>
-                  <div className="p-1.5 rounded bg-slate-900/50"><div className="text-amber-400">TTFB</div>{formatRttShort(httpResult.ttfbMs)}</div>
+                  <div className="p-1.5 rounded bg-slate-900/50">
+                    <div className="text-sky-400">DNS</div>
+                    {formatRttShort(httpResult.dnsMs)}
+                  </div>
+                  <div className="p-1.5 rounded bg-slate-900/50">
+                    <div className="text-emerald-400">TCP</div>
+                    {formatRttShort(httpResult.tcpMs)}
+                  </div>
+                  <div className="p-1.5 rounded bg-slate-900/50">
+                    <div className="text-violet-400">TLS</div>
+                    {formatRttShort(httpResult.tlsMs)}
+                  </div>
+                  <div className="p-1.5 rounded bg-slate-900/50">
+                    <div className="text-amber-400">TTFB</div>
+                    {formatRttShort(httpResult.ttfbMs)}
+                  </div>
                 </div>
                 {httpResult.tlsSubject && (
-                  <div className="p-2.5 rounded-lg border text-[11px] space-y-0.5 font-mono-tabular" style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}>
-                    <div>CN: <span className="text-violet-300">{httpResult.tlsSubject}</span> · Issuer: {httpResult.tlsIssuer}</div>
+                  <div
+                    className="p-2.5 rounded-lg border text-[11px] space-y-0.5 font-mono-tabular"
+                    style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+                  >
+                    <div>
+                      CN: <span className="text-violet-300">{httpResult.tlsSubject}</span> · Issuer: {httpResult.tlsIssuer}
+                    </div>
                     <div>
                       Valid Until: {httpResult.tlsValidTo} ({' '}
                       <span className={(httpResult.tlsDaysRemaining ?? 99) < 14 ? 'text-rose-400' : 'text-emerald-400'}>
@@ -656,7 +725,10 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
           </div>
 
           {/* Multi-Resolver DNS Benchmark */}
-          <div className="xl:col-span-2 rounded-2xl border p-4 space-y-3" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+          <div
+            className="xl:col-span-2 rounded-2xl border p-4 space-y-3"
+            style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
                 <Server className="w-4 h-4 text-indigo-400" /> Multi-Resolver DNS Latency Benchmark
@@ -706,10 +778,10 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
                         {d.ok ? formatRtt(d.rttMs) : 'FAIL'}
                       </span>
                     </div>
-                    <div className="text-[11px] mt-0.5" style={{ color: 'var(--orb-text-dim)' }}>{d.serverIp}</div>
-                    <div className="text-[10.5px] mt-1.5 truncate text-cyan-300">
-                      {d.ok ? d.answers.join(', ') : d.error}
+                    <div className="text-[11px] mt-0.5" style={{ color: 'var(--orb-text-dim)' }}>
+                      {d.serverIp}
                     </div>
+                    <div className="text-[10.5px] mt-1.5 truncate text-cyan-300">{d.ok ? d.answers.join(', ') : d.error}</div>
                   </div>
                 ))}
               </div>

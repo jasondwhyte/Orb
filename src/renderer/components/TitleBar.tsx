@@ -58,22 +58,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       <div className="flex items-center gap-3 min-w-0">
         <div className="flex items-center gap-2">
           <div className="relative w-6 h-6 flex items-center justify-center">
-            <span
-              className="absolute inset-0 rounded-full border"
-              style={{ borderColor: 'rgba(34, 211, 167, 0.45)' }}
-            />
-            <span
-              className="absolute inset-1 rounded-full border"
-              style={{ borderColor: 'rgba(56, 189, 248, 0.45)' }}
-            />
+            <span className="absolute inset-0 rounded-full border" style={{ borderColor: 'rgba(34, 211, 167, 0.45)' }} />
+            <span className="absolute inset-1 rounded-full border" style={{ borderColor: 'rgba(56, 189, 248, 0.45)' }} />
             <span
               className="w-2 h-2 rounded-full"
               style={{
                 backgroundColor: summary.offlineHosts > 0 ? '#f43f5e' : '#22d3a7',
-                boxShadow:
-                  summary.offlineHosts > 0
-                    ? '0 0 8px rgba(244,63,94,0.85)'
-                    : '0 0 8px rgba(34,211,167,0.85)',
+                boxShadow: summary.offlineHosts > 0 ? '0 0 8px rgba(244,63,94,0.85)' : '0 0 8px rgba(34,211,167,0.85)',
               }}
             />
           </div>

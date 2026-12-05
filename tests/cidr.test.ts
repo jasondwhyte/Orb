@@ -54,10 +54,32 @@ describe('IPv4 & CIDR Utilities', () => {
 describe('IPv6 helpers', () => {
   it('accepts IPv6 literals and rejects look-alikes', async () => {
     const { isValidIpv6, isValidIpAddress } = await import('../src/shared/cidr');
-    for (const ok of ['::', '::1', '2001:db8::1', 'fe80::1%12', 'fe80::1%eth0', '2606:4700:4700::1111', '1:2:3:4:5:6:7:8', '1:2:3:4:5:6:7::', '::ffff:192.168.1.1', 'FD00::ABCD']) {
+    for (const ok of [
+      '::',
+      '::1',
+      '2001:db8::1',
+      'fe80::1%12',
+      'fe80::1%eth0',
+      '2606:4700:4700::1111',
+      '1:2:3:4:5:6:7:8',
+      '1:2:3:4:5:6:7::',
+      '::ffff:192.168.1.1',
+      'FD00::ABCD',
+    ]) {
       expect(isValidIpv6(ok), ok).toBe(true);
     }
-    for (const bad of ['', '1.2.3.4', '1:2:3:4:5:6:7:8:9', '1::2::3', '12345::1', ':1:2:3:4:5:6:7', 'fe80::1%', 'g::1', '::ffff:999.1.1.1', 'host.example.com']) {
+    for (const bad of [
+      '',
+      '1.2.3.4',
+      '1:2:3:4:5:6:7:8:9',
+      '1::2::3',
+      '12345::1',
+      ':1:2:3:4:5:6:7',
+      'fe80::1%',
+      'g::1',
+      '::ffff:999.1.1.1',
+      'host.example.com',
+    ]) {
       expect(isValidIpv6(bad), bad).toBe(false);
     }
     expect(isValidIpAddress('10.0.0.1')).toBe(true);

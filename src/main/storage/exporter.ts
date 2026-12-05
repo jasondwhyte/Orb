@@ -19,7 +19,7 @@ export function mdCell(val: unknown): string {
 }
 
 function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] || c);
 }
 
 export function generateExportContent(
@@ -128,7 +128,9 @@ export function generateExportContent(
     if (req.includeEvents && filteredEvents.length > 0) {
       lines.push('', '## Recent Events', '');
       for (const ev of filteredEvents.slice(0, 50)) {
-        lines.push(`- **${new Date(ev.timestamp).toLocaleTimeString()}** [${ev.severity.toUpperCase()}] ${mdCell(ev.title)} — ${mdCell(ev.detail)}`);
+        lines.push(
+          `- **${new Date(ev.timestamp).toLocaleTimeString()}** [${ev.severity.toUpperCase()}] ${mdCell(ev.title)} — ${mdCell(ev.detail)}`,
+        );
       }
     }
     return { extension: 'md', mime: 'text/markdown', content: lines.join('\n') };
@@ -183,9 +185,7 @@ export function generateExportContent(
           const name = escapeHtml(h.alias || h.hostname || '—');
           const vendorMac = escapeHtml([h.vendor, h.mac].filter(Boolean).join(' · ') || '—');
           const rtt =
-            h.stats.lastRttMs !== null
-              ? `${h.stats.lastRttMs}ms / ${h.stats.avgRttMs ?? '—'}ms / ${h.stats.p95RttMs ?? '—'}ms`
-              : '—';
+            h.stats.lastRttMs !== null ? `${h.stats.lastRttMs}ms / ${h.stats.avgRttMs ?? '—'}ms / ${h.stats.p95RttMs ?? '—'}ms` : '—';
           const ports = escapeHtml(
             h.ports
               .filter((p) => p.open)

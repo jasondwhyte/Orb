@@ -1,17 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Activity,
-  Crosshair,
-  Eye,
-  EyeOff,
-  Maximize2,
-  Radar,
-  Route,
-  Search,
-  Sparkles,
-  ZoomIn,
-  ZoomOut,
-} from 'lucide-react';
+import { Activity, Crosshair, Eye, EyeOff, Maximize2, Radar, Route, Search, Sparkles, ZoomIn, ZoomOut } from 'lucide-react';
 import type { HostRecord, HostStatus, NetworkGroup } from '@shared/types';
 import { formatRttShort, statusColor } from '../utils/format';
 
@@ -93,7 +81,10 @@ export const OrbitalRadarView: React.FC<OrbitalRadarViewProps> = ({
       if (statusFilter === 'untrusted' && h.trusted) return false;
       if (statusFilter !== 'all' && statusFilter !== 'untrusted' && h.status !== statusFilter) return false;
       if (q) {
-        const hay = [h.ip, ...(h.ipv6Addresses ?? []), h.alias, h.hostname, h.vendor, h.mac, ...h.tags].filter(Boolean).join(' ').toLowerCase();
+        const hay = [h.ip, ...(h.ipv6Addresses ?? []), h.alias, h.hostname, h.vendor, h.mac, ...h.tags]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -651,9 +642,7 @@ export const OrbitalRadarView: React.FC<OrbitalRadarViewProps> = ({
           const lx2 = pos.x + boxW / 2;
           const ly2 = ly1 + boxH;
 
-          const collides =
-            !isSel &&
-            occupied.some((b) => !(lx2 < b.x1 || lx1 > b.x2 || ly2 < b.y1 || ly1 > b.y2));
+          const collides = !isSel && occupied.some((b) => !(lx2 < b.x1 || lx1 > b.x2 || ly2 < b.y1 || ly1 > b.y2));
 
           if (collides) continue;
           occupied.push({ x1: lx1, y1: ly1, x2: lx2, y2: ly2 });
@@ -861,10 +850,18 @@ export const OrbitalRadarView: React.FC<OrbitalRadarViewProps> = ({
         className="absolute bottom-3 left-3 flex items-center gap-3 px-3 py-1.5 rounded-xl border backdrop-blur-md text-[10.5px]"
         style={{ backgroundColor: 'rgba(12, 16, 23, 0.82)', borderColor: 'var(--orb-border)' }}
       >
-        <span className="flex items-center gap-1.5 text-slate-300"><span className="w-2 h-2 rounded-full bg-[#22d3a7]" /> &lt;15ms</span>
-        <span className="flex items-center gap-1.5 text-slate-300"><span className="w-2 h-2 rounded-full bg-[#38bdf8]" /> 15–60ms</span>
-        <span className="flex items-center gap-1.5 text-slate-300"><span className="w-2 h-2 rounded-full bg-[#f59e0b]" /> Degraded</span>
-        <span className="flex items-center gap-1.5 text-slate-300"><span className="w-2 h-2 rounded-full bg-[#f43f5e]" /> Offline</span>
+        <span className="flex items-center gap-1.5 text-slate-300">
+          <span className="w-2 h-2 rounded-full bg-[#22d3a7]" /> &lt;15ms
+        </span>
+        <span className="flex items-center gap-1.5 text-slate-300">
+          <span className="w-2 h-2 rounded-full bg-[#38bdf8]" /> 15–60ms
+        </span>
+        <span className="flex items-center gap-1.5 text-slate-300">
+          <span className="w-2 h-2 rounded-full bg-[#f59e0b]" /> Degraded
+        </span>
+        <span className="flex items-center gap-1.5 text-slate-300">
+          <span className="w-2 h-2 rounded-full bg-[#f43f5e]" /> Offline
+        </span>
         <span className="w-px h-3 bg-slate-700" />
         <button
           onClick={() => setShowLabels((s) => !s)}
@@ -873,16 +870,10 @@ export const OrbitalRadarView: React.FC<OrbitalRadarViewProps> = ({
         >
           {showLabels ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />} Labels
         </button>
-        <button
-          onClick={() => setShowPulses((s) => !s)}
-          className={`cursor-pointer ${showPulses ? 'text-emerald-400' : 'text-slate-500'}`}
-        >
+        <button onClick={() => setShowPulses((s) => !s)} className={`cursor-pointer ${showPulses ? 'text-emerald-400' : 'text-slate-500'}`}>
           Pulses
         </button>
-        <button
-          onClick={() => setShowOffline((s) => !s)}
-          className={`cursor-pointer ${showOffline ? 'text-slate-300' : 'text-slate-500'}`}
-        >
+        <button onClick={() => setShowOffline((s) => !s)} className={`cursor-pointer ${showOffline ? 'text-slate-300' : 'text-slate-500'}`}>
           Offline
         </button>
       </div>
@@ -910,11 +901,7 @@ export const OrbitalRadarView: React.FC<OrbitalRadarViewProps> = ({
         >
           <ZoomOut className="w-3.5 h-3.5" />
         </button>
-        <button
-          onClick={resetCamera}
-          className="p-1.5 rounded-lg hover:bg-slate-700/60 text-slate-300 cursor-pointer"
-          title="Center View"
-        >
+        <button onClick={resetCamera} className="p-1.5 rounded-lg hover:bg-slate-700/60 text-slate-300 cursor-pointer" title="Center View">
           <Crosshair className="w-3.5 h-3.5" />
         </button>
       </div>
@@ -945,9 +932,7 @@ export const OrbitalRadarView: React.FC<OrbitalRadarViewProps> = ({
             <span>{hoveredHost.host.ip}</span>
             <span className="truncate ml-2">{hoveredHost.host.vendor || hoveredHost.host.deviceClass}</span>
           </div>
-          {hoveredHost.host.mac && (
-            <div className="text-[10px] font-mono-tabular text-slate-500 mt-0.5">{hoveredHost.host.mac}</div>
-          )}
+          {hoveredHost.host.mac && <div className="text-[10px] font-mono-tabular text-slate-500 mt-0.5">{hoveredHost.host.mac}</div>}
           <div className="grid grid-cols-3 gap-1.5 mt-2 pt-2 border-t border-slate-800 text-[10px] font-mono-tabular">
             <div>
               <span className="text-slate-500 block">AVG</span>
@@ -966,7 +951,11 @@ export const OrbitalRadarView: React.FC<OrbitalRadarViewProps> = ({
           </div>
           {hoveredHost.host.ports.filter((p) => p.open).length > 0 && (
             <div className="mt-1.5 text-[10px] font-mono-tabular text-cyan-400 truncate">
-              Ports: {hoveredHost.host.ports.filter((p) => p.open).map((p) => p.port).join(', ')}
+              Ports:{' '}
+              {hoveredHost.host.ports
+                .filter((p) => p.open)
+                .map((p) => p.port)
+                .join(', ')}
             </div>
           )}
           <div className="mt-1.5 text-[9.5px] text-slate-500">Click inspect · Double-click trace · Right-click actions</div>
@@ -1050,7 +1039,10 @@ export const OrbitalRadarView: React.FC<OrbitalRadarViewProps> = ({
       {/* Empty state if zero hosts */}
       {visibleHosts.length === 0 && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-          <div className="pointer-events-auto text-center p-6 rounded-2xl border backdrop-blur-md" style={{ backgroundColor: 'rgba(12,16,23,0.9)', borderColor: 'var(--orb-border)' }}>
+          <div
+            className="pointer-events-auto text-center p-6 rounded-2xl border backdrop-blur-md"
+            style={{ backgroundColor: 'rgba(12,16,23,0.9)', borderColor: 'var(--orb-border)' }}
+          >
             <Radar className="w-8 h-8 text-emerald-400 mx-auto mb-2" />
             <div className="text-sm font-semibold">No Hosts in Radar Scope</div>
             <p className="text-xs text-slate-400 mt-1">Sweep a network to discover live devices across your interfaces.</p>

@@ -59,7 +59,10 @@ export const PORT_PRESETS: Record<'top12' | 'infra' | 'web' | 'security', number
   top12: [22, 53, 80, 135, 443, 445, 554, 631, 3389, 5000, 8080, 9100],
   infra: [22, 23, 53, 80, 135, 139, 389, 443, 445, 636, 1433, 3306, 3389, 5000, 5001, 5432, 5985, 6379, 6443, 8006, 8080, 8443, 9090, 9100],
   web: [80, 443, 3000, 5000, 5001, 8000, 8006, 8008, 8080, 8081, 8443, 9000, 9090],
-  security: [21, 22, 23, 25, 53, 80, 135, 139, 389, 443, 445, 554, 1433, 1883, 2375, 3306, 3389, 5432, 5900, 5985, 5986, 6379, 6443, 8080, 8443, 9200, 27017],
+  security: [
+    21, 22, 23, 25, 53, 80, 135, 139, 389, 443, 445, 554, 1433, 1883, 2375, 3306, 3389, 5432, 5900, 5985, 5986, 6379, 6443, 8080, 8443,
+    9200, 27017,
+  ],
 };
 
 export function probeTcpPort(ip: string, port: number, timeoutMs = 450, grabBanner = true): Promise<PortServiceInfo> {
@@ -103,7 +106,10 @@ export function probeTcpPort(ip: string, port: number, timeoutMs = 450, grabBann
       const bannerTimer = setTimeout(() => finish(true, rttMs), 220);
       socket.once('data', (chunk) => {
         clearTimeout(bannerTimer);
-        banner = chunk.toString('utf8').replace(/[^\x20-\x7e]/g, ' ').trim();
+        banner = chunk
+          .toString('utf8')
+          .replace(/[^\x20-\x7e]/g, ' ')
+          .trim();
         finish(true, rttMs);
       });
     });
@@ -141,7 +147,8 @@ async function inspectHttpAndTls(ip: string, portInfo: PortServiceInfo): Promise
             const cert = sock.getPeerCertificate();
             if (cert && Object.keys(cert).length > 0) {
               const cn = typeof cert.subject?.CN === 'string' ? cert.subject.CN : undefined;
-              const issuer = typeof cert.issuer?.O === 'string' ? cert.issuer.O : typeof cert.issuer?.CN === 'string' ? cert.issuer.CN : undefined;
+              const issuer =
+                typeof cert.issuer?.O === 'string' ? cert.issuer.O : typeof cert.issuer?.CN === 'string' ? cert.issuer.CN : undefined;
               portInfo.tlsSubject = cn;
               portInfo.tlsIssuer = issuer;
               if (cert.valid_to) {

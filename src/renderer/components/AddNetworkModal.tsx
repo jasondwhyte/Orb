@@ -124,7 +124,8 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
 
         <div>
           <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--orb-text-muted)' }}>
-            CIDR Block or IP Range (e.g. <span className="font-mono-tabular">10.10.0.0/24</span> or <span className="font-mono-tabular">192.168.50.1-192.168.50.100</span>)
+            CIDR Block or IP Range (e.g. <span className="font-mono-tabular">10.10.0.0/24</span> or{' '}
+            <span className="font-mono-tabular">192.168.50.1-192.168.50.100</span>)
           </label>
           <input
             value={cidr}
@@ -223,7 +224,11 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
           </p>
         )}
         {error && (
-          <p role="alert" className="text-[11px] rounded-lg border px-3 py-2" style={{ color: '#fb7185', borderColor: 'rgba(244,63,94,0.4)' }}>
+          <p
+            role="alert"
+            className="text-[11px] rounded-lg border px-3 py-2"
+            style={{ color: '#fb7185', borderColor: 'rgba(244,63,94,0.4)' }}
+          >
             {error}
           </p>
         )}

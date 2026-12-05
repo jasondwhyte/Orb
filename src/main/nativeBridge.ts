@@ -2,13 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import readline from 'node:readline';
-import type {
-  NativeArpEntry,
-  NativeNeighborEntry,
-  NativePingResult,
-  NetworkAdapterInfo,
-  PathMtuResult,
-} from '../shared/types';
+import type { NativeArpEntry, NativeNeighborEntry, NativePingResult, NetworkAdapterInfo, PathMtuResult } from '../shared/types';
 
 interface PendingCall {
   resolve: (val: unknown) => void;

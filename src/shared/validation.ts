@@ -2,7 +2,17 @@
  * Input validation for everything the renderer sends to the main process.
  * Each function returns a cleaned copy or throws an Error whose message is safe to show to the user.
  */
-import type { AlertRule, AppSettings, DeviceClass, HostRecord, NetworkGroup, NetworkKind, ProbeConfig, ProbeMode, QuietHours } from './types';
+import type {
+  AlertRule,
+  AppSettings,
+  DeviceClass,
+  HostRecord,
+  NetworkGroup,
+  NetworkKind,
+  ProbeConfig,
+  ProbeMode,
+  QuietHours,
+} from './types';
 import { isValidIpv4, isValidIpv6, parseCidr } from './cidr';
 
 export const MAX_NAME_LENGTH = 80;
@@ -258,18 +268,23 @@ export function validateSettingsPatch(patch: unknown): Partial<AppSettings> {
   if (!patch || typeof patch !== 'object') fail('Settings are missing');
   const raw = { ...(patch as Record<string, unknown>) } as Partial<AppSettings> & Record<string, unknown>;
   if (raw.webhookUrl !== undefined && raw.webhookUrl !== '') raw.webhookUrl = validateHttpUrl(raw.webhookUrl, 'Webhook URL');
-  if (raw.defaultProbeIntervalMs !== undefined) raw.defaultProbeIntervalMs = intInRange(raw.defaultProbeIntervalMs, 'Default interval (ms)', 250, 3_600_000);
+  if (raw.defaultProbeIntervalMs !== undefined)
+    raw.defaultProbeIntervalMs = intInRange(raw.defaultProbeIntervalMs, 'Default interval (ms)', 250, 3_600_000);
   if (raw.defaultTimeoutMs !== undefined) raw.defaultTimeoutMs = intInRange(raw.defaultTimeoutMs, 'Default timeout (ms)', 50, 15_000);
   if (raw.defaultPayloadSize !== undefined) raw.defaultPayloadSize = intInRange(raw.defaultPayloadSize, 'Default payload size', 0, 65_000);
   if (raw.defaultTtl !== undefined) raw.defaultTtl = intInRange(raw.defaultTtl, 'Default TTL', 1, 255);
   if (raw.degradedRttMs !== undefined) raw.degradedRttMs = numberInRange(raw.degradedRttMs, 'Degraded latency (ms)', 1, 60_000);
   if (raw.degradedLossPct !== undefined) raw.degradedLossPct = numberInRange(raw.degradedLossPct, 'Degraded loss (%)', 0, 100);
-  if (raw.offlineAfterFailures !== undefined) raw.offlineAfterFailures = intInRange(raw.offlineAfterFailures, 'Offline after failures', 1, 100);
-  if (raw.historyRetentionHours !== undefined) raw.historyRetentionHours = numberInRange(raw.historyRetentionHours, 'History retention (hours)', 1, 24 * 365);
+  if (raw.offlineAfterFailures !== undefined)
+    raw.offlineAfterFailures = intInRange(raw.offlineAfterFailures, 'Offline after failures', 1, 100);
+  if (raw.historyRetentionHours !== undefined)
+    raw.historyRetentionHours = numberInRange(raw.historyRetentionHours, 'History retention (hours)', 1, 24 * 365);
   if (raw.quietHours !== undefined) raw.quietHours = validateQuietHours(raw.quietHours);
-  if (raw.rollupRetentionDays !== undefined) raw.rollupRetentionDays = intInRange(raw.rollupRetentionDays, 'Summary retention (days)', 7, 730);
+  if (raw.rollupRetentionDays !== undefined)
+    raw.rollupRetentionDays = intInRange(raw.rollupRetentionDays, 'Summary retention (days)', 7, 730);
   if (raw.soundVolume !== undefined) raw.soundVolume = numberInRange(raw.soundVolume, 'Sound volume', 0, 1);
-  if (raw.webhookFormat !== undefined && !['generic', 'discord', 'slack', 'teams'].includes(raw.webhookFormat)) fail('Webhook format is not supported');
+  if (raw.webhookFormat !== undefined && !['generic', 'discord', 'slack', 'teams'].includes(raw.webhookFormat))
+    fail('Webhook format is not supported');
   return raw;
 }
 
@@ -394,7 +409,10 @@ export function validateNumber(value: unknown, label: string, min: number, max: 
   return numberInRange(value, label, min, max);
 }
 
-export function validateDnsBenchmark(domain: unknown, recordType: unknown): { domain: string; recordType: (typeof DNS_RECORD_TYPES)[number] } {
+export function validateDnsBenchmark(
+  domain: unknown,
+  recordType: unknown,
+): { domain: string; recordType: (typeof DNS_RECORD_TYPES)[number] } {
   const d = typeof domain === 'string' && domain.trim() ? domain.trim() : 'cloudflare.com';
   if (!isValidHostname(d)) fail('Domain is not a valid host name');
   const t = recordType ?? 'A';

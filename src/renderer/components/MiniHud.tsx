@@ -131,10 +131,18 @@ export const MiniHud: React.FC = () => {
         {/* Live RTT Sparkline + Throughput */}
         <div className="my-1.5">
           <div className="flex items-center justify-between text-[10px] font-mono-tabular text-slate-400 mb-1">
-            <span>AVG RTT <strong className="text-emerald-300">{formatRttShort(summary?.avgRttMs)}</strong></span>
+            <span>
+              AVG RTT <strong className="text-emerald-300">{formatRttShort(summary?.avgRttMs)}</strong>
+            </span>
             <span className="flex items-center gap-2">
-              <span className="flex items-center gap-0.5 text-emerald-400"><ArrowDown className="w-2.5 h-2.5" />{formatBps(summary?.totalRxBps)}</span>
-              <span className="flex items-center gap-0.5 text-sky-400"><ArrowUp className="w-2.5 h-2.5" />{formatBps(summary?.totalTxBps)}</span>
+              <span className="flex items-center gap-0.5 text-emerald-400">
+                <ArrowDown className="w-2.5 h-2.5" />
+                {formatBps(summary?.totalRxBps)}
+              </span>
+              <span className="flex items-center gap-0.5 text-sky-400">
+                <ArrowUp className="w-2.5 h-2.5" />
+                {formatBps(summary?.totalTxBps)}
+              </span>
             </span>
           </div>
           <canvas ref={canvasRef} className="w-full h-9 rounded bg-slate-900/50 border border-slate-800/80" />

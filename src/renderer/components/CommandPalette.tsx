@@ -141,12 +141,54 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <Download className="w-4 h-4 text-cyan-400" />,
         run: onExportHtml,
       },
-      { id: 'v-radar', group: 'Views', label: 'Orbital Radar', sub: 'Interactive spatial topology canvas', icon: <Radar className="w-4 h-4" />, run: () => onSelectView('radar') },
-      { id: 'v-matrix', group: 'Views', label: 'Pulse Matrix', sub: 'Multi-network ping wall & split oscilloscope', icon: <Activity className="w-4 h-4" />, run: () => onSelectView('matrix') },
-      { id: 'v-disc', group: 'Views', label: 'Discovery Lab', sub: 'Windows NIC cockpit & deep sweep studio', icon: <Compass className="w-4 h-4" />, run: () => onSelectView('discovery') },
-      { id: 'v-path', group: 'Views', label: 'Path Radar', sub: 'Continuous MTR traceroute, Path MTU & DNS benchmark', icon: <Route className="w-4 h-4" />, run: () => onSelectView('path') },
-      { id: 'v-events', group: 'Views', label: 'Events, Alerts & Diff', sub: 'Live audit log, rules & baseline diffs', icon: <Bell className="w-4 h-4" />, run: () => onSelectView('events') },
-      { id: 'v-settings', group: 'Views', label: 'Engine Options', sub: 'ICMP defaults, retention, themes & webhooks', icon: <Settings className="w-4 h-4" />, run: () => onSelectView('settings') },
+      {
+        id: 'v-radar',
+        group: 'Views',
+        label: 'Orbital Radar',
+        sub: 'Interactive spatial topology canvas',
+        icon: <Radar className="w-4 h-4" />,
+        run: () => onSelectView('radar'),
+      },
+      {
+        id: 'v-matrix',
+        group: 'Views',
+        label: 'Pulse Matrix',
+        sub: 'Multi-network ping wall & split oscilloscope',
+        icon: <Activity className="w-4 h-4" />,
+        run: () => onSelectView('matrix'),
+      },
+      {
+        id: 'v-disc',
+        group: 'Views',
+        label: 'Discovery Lab',
+        sub: 'Windows NIC cockpit & deep sweep studio',
+        icon: <Compass className="w-4 h-4" />,
+        run: () => onSelectView('discovery'),
+      },
+      {
+        id: 'v-path',
+        group: 'Views',
+        label: 'Path Radar',
+        sub: 'Continuous MTR traceroute, Path MTU & DNS benchmark',
+        icon: <Route className="w-4 h-4" />,
+        run: () => onSelectView('path'),
+      },
+      {
+        id: 'v-events',
+        group: 'Views',
+        label: 'Events, Alerts & Diff',
+        sub: 'Live audit log, rules & baseline diffs',
+        icon: <Bell className="w-4 h-4" />,
+        run: () => onSelectView('events'),
+      },
+      {
+        id: 'v-settings',
+        group: 'Views',
+        label: 'Engine Options',
+        sub: 'ICMP defaults, retention, themes & webhooks',
+        icon: <Settings className="w-4 h-4" />,
+        run: () => onSelectView('settings'),
+      },
     ];
 
     for (const a of actions) {
@@ -181,7 +223,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     const matchedHosts = hosts.filter((h) => {
       if (!q) return h.pinned || h.status !== 'unknown';
-      const hay = [h.ip, ...(h.ipv6Addresses ?? []), h.alias, h.hostname, h.mac, h.vendor, h.osGuess, ...h.tags, ...h.ports.map((p) => String(p.port))]
+      const hay = [
+        h.ip,
+        ...(h.ipv6Addresses ?? []),
+        h.alias,
+        h.hostname,
+        h.mac,
+        h.vendor,
+        h.osGuess,
+        ...h.tags,
+        ...h.ports.map((p) => String(p.port)),
+      ]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
@@ -256,10 +308,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-20 px-4 bg-black/65 backdrop-blur-sm"
-      onClick={onClose}
-    >
+    <div className="fixed inset-0 z-50 flex items-start justify-center pt-20 px-4 bg-black/65 backdrop-blur-sm" onClick={onClose}>
       <div
         className="w-full max-w-xl rounded-2xl border shadow-2xl overflow-hidden"
         style={{

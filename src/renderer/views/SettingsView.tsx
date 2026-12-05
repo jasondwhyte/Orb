@@ -1,14 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import {
-  Database,
-  Download,
-  Palette,
-  Send,
-  Settings,
-  Sliders,
-  Trash2,
-  Volume2,
-} from 'lucide-react';
+import { Database, Download, Palette, Send, Settings, Sliders, Trash2, Volume2 } from 'lucide-react';
 import type { AppSettings, ThemeId } from '@shared/types';
 import { formatBytes } from '../utils/format';
 import { playTelemetryCue } from '../utils/audio';
@@ -78,7 +69,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
       )}
 
       {/* Themes */}
-      <section className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+      <section
+        className="rounded-2xl border p-4 space-y-3"
+        style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+      >
         <div className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
           <Palette className="w-4 h-4 text-emerald-400" /> Instrument Theme
         </div>
@@ -108,13 +102,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
       </section>
 
       {/* Monitoring & ICMP Defaults */}
-      <section className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+      <section
+        className="rounded-2xl border p-4 space-y-3"
+        style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+      >
         <div className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
           <Sliders className="w-4 h-4 text-cyan-400" /> Probe Engine &amp; Health Thresholds
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Default Interval (ms)</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Default Interval (ms)
+            </label>
             <input
               type="number"
               min={250}
@@ -127,7 +126,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
             />
           </div>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>ICMP Timeout (ms)</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              ICMP Timeout (ms)
+            </label>
             <input
               type="number"
               min={200}
@@ -140,7 +141,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
             />
           </div>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Payload Bytes</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Payload Bytes
+            </label>
             <input
               type="number"
               min={0}
@@ -152,7 +155,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
             />
           </div>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Default TTL</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Default TTL
+            </label>
             <input
               type="number"
               min={1}
@@ -164,7 +169,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
             />
           </div>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Degraded RTT (ms)</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Degraded RTT (ms)
+            </label>
             <input
               type="number"
               min={10}
@@ -176,7 +183,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
             />
           </div>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Degraded Loss (%)</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Degraded Loss (%)
+            </label>
             <input
               type="number"
               min={1}
@@ -188,7 +197,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
             />
           </div>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Offline After Fails</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Offline After Fails
+            </label>
             <input
               type="number"
               min={1}
@@ -212,7 +223,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
       </section>
 
       {/* Windows Behavior & Audio */}
-      <section className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+      <section
+        className="rounded-2xl border p-4 space-y-3"
+        style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+      >
         <div className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
           <Volume2 className="w-4 h-4 text-indigo-400" /> Windows Desktop &amp; Audio Telemetry
         </div>
@@ -317,13 +331,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
             )}
           </div>
           <p className="text-[11px]" style={{ color: 'var(--orb-text-dim)' }}>
-            Holds back Windows toasts and sounds in this window (this PC&apos;s time). Alerts still appear in Events, and webhooks still fire.
+            Holds back Windows toasts and sounds in this window (this PC&apos;s time). Alerts still appear in Events, and webhooks still
+            fire.
           </p>
         </div>
       </section>
 
       {/* Outbound Webhooks */}
-      <section className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+      <section
+        className="rounded-2xl border p-4 space-y-3"
+        style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+      >
         <div className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
           <Send className="w-4 h-4 text-amber-400" /> Alert Webhook Integration
         </div>
@@ -362,7 +380,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
       </section>
 
       {/* SQLite Storage & Full Export Suite */}
-      <section className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+      <section
+        className="rounded-2xl border p-4 space-y-3"
+        style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+      >
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
             <Database className="w-4 h-4 text-emerald-400" /> Telemetry Persistence &amp; Reports

@@ -20,7 +20,17 @@ describe('report export hardening', () => {
   });
 
   it('applies both in full reports', () => {
-    const net: NetworkGroup = { id: 'n', name: 'LAN', kind: 'local', cidr: '10.0.0.0/24', color: '#22d3a7', enabled: true, autoScanMinutes: 0, scanStatus: 'idle', scanProgress: 0 };
+    const net: NetworkGroup = {
+      id: 'n',
+      name: 'LAN',
+      kind: 'local',
+      cidr: '10.0.0.0/24',
+      color: '#22d3a7',
+      enabled: true,
+      autoScanMinutes: 0,
+      scanStatus: 'idle',
+      scanProgress: 0,
+    };
     const host: HostRecord = {
       id: 'n::10.0.0.5',
       networkId: 'n',

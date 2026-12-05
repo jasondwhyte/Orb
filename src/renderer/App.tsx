@@ -30,10 +30,7 @@ export const App: React.FC = () => {
 const ObservatoryShell: React.FC = () => {
   const store = useOrbStore();
 
-  const selectedHost = useMemo(
-    () => store.hosts.find((h) => h.id === store.selectedHostId) || null,
-    [store.hosts, store.selectedHostId],
-  );
+  const selectedHost = useMemo(() => store.hosts.find((h) => h.id === store.selectedHostId) || null, [store.hosts, store.selectedHostId]);
 
   const selectedHostNetwork = useMemo(
     () => (selectedHost ? store.networks.find((n) => n.id === selectedHost.networkId) : undefined),
@@ -45,8 +42,7 @@ const ObservatoryShell: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const inInput =
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -191,9 +187,7 @@ const ObservatoryShell: React.FC = () => {
             />
           )}
 
-          {store.activeView === 'path' && (
-            <PathRadarView adapters={store.adapters} traceState={store.traceState} />
-          )}
+          {store.activeView === 'path' && <PathRadarView adapters={store.adapters} traceState={store.traceState} />}
 
           {store.activeView === 'events' && (
             <EventsAlertsView
@@ -248,11 +242,7 @@ const ObservatoryShell: React.FC = () => {
         onExportHtml={() => void window.orb.exportReport({ format: 'html', includeEvents: true })}
       />
 
-      <AddNetworkModal
-        open={store.addNetworkOpen}
-        onClose={() => store.setAddNetworkOpen(false)}
-        adapters={store.adapters}
-      />
+      <AddNetworkModal open={store.addNetworkOpen} onClose={() => store.setAddNetworkOpen(false)} adapters={store.adapters} />
 
       <AddHostModal
         open={store.addHostOpen}

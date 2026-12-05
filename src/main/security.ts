@@ -78,11 +78,7 @@ export function hardenSession(ses: Session): void {
   ses.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS.has(permission));
 }
 
-export function installAppHardening(
-  app: App,
-  isRendererUrl: (url: string) => boolean,
-  openExternal: (url: string) => void,
-): void {
+export function installAppHardening(app: App, isRendererUrl: (url: string) => boolean, openExternal: (url: string) => void): void {
   app.on('web-contents-created', (_event, contents) => {
     hardenWebContents(contents, isRendererUrl, openExternal);
   });

@@ -75,10 +75,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="flex flex-col min-h-0 flex-1">
         {/* Primary Navigation */}
         <div className="p-2.5 space-y-0.5">
-          <div
-            className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-widest"
-            style={{ color: 'var(--orb-text-dim)' }}
-          >
+          <div className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-widest" style={{ color: 'var(--orb-text-dim)' }}>
             Observatory
           </div>
           {NAV_ITEMS.map((item) => {
@@ -105,10 +102,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {unackAlerts}
                     </span>
                   )}
-                  <span
-                    className="text-[10px] font-mono-tabular opacity-45"
-                    style={{ color: 'var(--orb-text-dim)' }}
-                  >
+                  <span className="text-[10px] font-mono-tabular opacity-45" style={{ color: 'var(--orb-text-dim)' }}>
                     {item.keyHint}
                   </span>
                 </span>
@@ -122,10 +116,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Multi-Network Orbit Selector */}
         <div className="p-2.5 flex flex-col min-h-0 flex-1">
           <div className="flex items-center justify-between px-2 pb-2">
-            <span
-              className="text-[10px] font-semibold uppercase tracking-widest"
-              style={{ color: 'var(--orb-text-dim)' }}
-            >
+            <span className="text-[10px] font-semibold uppercase tracking-widest" style={{ color: 'var(--orb-text-dim)' }}>
               Networks ({networks.length})
             </span>
             <button
@@ -158,8 +149,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {networks.map((net) => {
               const counts = countByNet(net.id);
               const selected = selectedNetworkId === net.id;
-              const KindIcon =
-                net.kind === 'vpn' ? Shield : net.kind === 'wan' ? Globe : net.kind === 'virtual' ? Sliders : Wifi;
+              const KindIcon = net.kind === 'vpn' ? Shield : net.kind === 'wan' ? Globe : net.kind === 'virtual' ? Sliders : Wifi;
 
               return (
                 <div
@@ -214,7 +204,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </div>
                   </div>
 
-                  <div className="mt-1 flex items-center justify-between text-[10px] font-mono-tabular" style={{ color: 'var(--orb-text-dim)' }}>
+                  <div
+                    className="mt-1 flex items-center justify-between text-[10px] font-mono-tabular"
+                    style={{ color: 'var(--orb-text-dim)' }}
+                  >
                     <span className="truncate">{net.cidr}</span>
                     {counts.offline > 0 && <span className="text-rose-400">{counts.offline} down</span>}
                   </div>

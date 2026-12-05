@@ -294,9 +294,10 @@ export class OrbDatabase {
         this.saveNetwork({ ...net, autoScanMinutes: 0 });
       }
     }
-    const hasSavedSettings = this.useSqlite && this.db
-      ? Boolean(this.db.prepare('SELECT value FROM kv WHERE key = ?').get('settings'))
-      : Boolean(this.readFallback().settings);
+    const hasSavedSettings =
+      this.useSqlite && this.db
+        ? Boolean(this.db.prepare('SELECT value FROM kv WHERE key = ?').get('settings'))
+        : Boolean(this.readFallback().settings);
     if (hasSavedSettings) {
       const settings = this.loadSettings();
       if (settings.autoDiscoverOnStartup) this.saveSettings({ ...settings, autoDiscoverOnStartup: false });
@@ -481,7 +482,10 @@ export class OrbDatabase {
            rtt_max = MAX(COALESCE(rtt_max, excluded.rtt_max), COALESCE(excluded.rtt_max, rtt_max))`,
       );
       // One rollup write per host-hour per batch, not per sample.
-      const buckets = new Map<string, { hostId: string; hour: number; sent: number; ok: number; sum: number; count: number; min: number | null; max: number | null }>();
+      const buckets = new Map<
+        string,
+        { hostId: string; hour: number; sent: number; ok: number; sum: number; count: number; min: number | null; max: number | null }
+      >();
       this.db.exec('BEGIN TRANSACTION');
       for (const item of batch) {
         stmt.run(
@@ -563,7 +567,9 @@ export class OrbDatabase {
   public getHostRollups(hostId: string, sinceMs: number): HourlyRollup[] {
     if (!this.useSqlite || !this.db) return [];
     const rows = this.db
-      .prepare('SELECT hour, sent, ok, rtt_sum, rtt_count, rtt_min, rtt_max FROM probe_hourly WHERE host_id = ? AND hour >= ? ORDER BY hour ASC')
+      .prepare(
+        'SELECT hour, sent, ok, rtt_sum, rtt_count, rtt_min, rtt_max FROM probe_hourly WHERE host_id = ? AND hour >= ? ORDER BY hour ASC',
+      )
       .all(hostId, Math.floor(sinceMs / HOUR_MS) * HOUR_MS);
     const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
     return rows.map((r) => {

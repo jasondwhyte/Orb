@@ -151,7 +151,8 @@ export async function probeHttpTiming(urlInput: string, timeoutMs = 4000, expect
           const cert = tlsSock.getPeerCertificate();
           if (cert && Object.keys(cert).length > 0) {
             tlsSubject = typeof cert.subject?.CN === 'string' ? cert.subject.CN : undefined;
-            tlsIssuer = typeof cert.issuer?.O === 'string' ? cert.issuer.O : typeof cert.issuer?.CN === 'string' ? cert.issuer.CN : undefined;
+            tlsIssuer =
+              typeof cert.issuer?.O === 'string' ? cert.issuer.O : typeof cert.issuer?.CN === 'string' ? cert.issuer.CN : undefined;
             if (cert.valid_to) {
               tlsValidTo = cert.valid_to;
               const exp = Date.parse(cert.valid_to);

@@ -179,7 +179,12 @@ describe('ObservatoryManager discovery', () => {
     const res = await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
     expect(res.cancelled).toBe(true);
     expect(h.native.pingedTargets).toHaveLength(512);
-    expect(h.observatory.getHosts().map((x) => x.ip).sort()).toEqual(['10.40.0.10', '10.40.1.20']);
+    expect(
+      h.observatory
+        .getHosts()
+        .map((x) => x.ip)
+        .sort(),
+    ).toEqual(['10.40.0.10', '10.40.1.20']);
     const stopped = h.eventsOfKind('scan_completed').at(-1)!;
     expect(stopped.title).toBe('Discovery stopped on Lab');
     expect(stopped.detail).toContain('Stopped after 512 of 1,022 addresses');
