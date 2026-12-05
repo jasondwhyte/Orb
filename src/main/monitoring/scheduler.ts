@@ -55,7 +55,8 @@ export class MonitorScheduler {
     this.flushTimer = setInterval(() => this.emitUiFlush(false), 350);
     // Prune old time-series samples hourly
     this.pruneTimer = setInterval(() => {
-      this.db.pruneHistory(this.observatory.getSettings().historyRetentionHours);
+      const settings = this.observatory.getSettings();
+      this.db.pruneHistory(settings.historyRetentionHours, settings.rollupRetentionDays);
     }, 3600 * 1000);
   }
 

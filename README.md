@@ -71,6 +71,12 @@ Orb only sends active traffic (ICMP/ARP sweeps, port scans) when you ask it to:
 
 Upgrading from 0.1.0 turns off the old defaults (10-minute sweeps on adapter networks, discovery at startup) once; intervals you changed yourself are kept.
 
+### History
+
+- Every probe result is kept for 24 hours by default (**Engine Options → Every probe**). The 1H, 6H and 24H charts use these.
+- Orb also keeps an hourly summary per device (probes sent and answered, average/min/max latency) for 90 days by default (**Hourly summaries**). The 7D and 30D charts and the uptime figure use these.
+- Upgrading builds the summaries from the probe results already stored.
+
 ### IPv6
 
 - Monitors, ad-hoc pings and traceroutes accept IPv6 addresses (and names that only have IPv6 addresses). Windows picks the IPv6 source address; the source-adapter option applies to IPv4 only.

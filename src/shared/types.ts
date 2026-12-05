@@ -124,6 +124,17 @@ export interface ProbeSample {
   httpStatus?: number;
 }
 
+/** One hour of probe results for a host. */
+export interface HourlyRollup {
+  /** Start of the hour, epoch ms (UTC). */
+  t: number;
+  sent: number;
+  ok: number;
+  avgRttMs: number | null;
+  minRttMs: number | null;
+  maxRttMs: number | null;
+}
+
 export interface HostStats {
   sent: number;
   received: number;
@@ -391,6 +402,8 @@ export interface AppSettings {
   degradedLossPct: number;
   offlineAfterFailures: number;
   historyRetentionHours: number;
+  /** How long hourly summaries (uptime, average latency) are kept; they back the 7- and 30-day views. */
+  rollupRetentionDays: number;
   minimizeToTray: boolean;
   windowsNotifications: boolean;
   soundEnabled: boolean;

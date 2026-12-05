@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BellOff,
@@ -17,9 +17,15 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { DeviceClass, HostRecord, NetworkAdapterInfo, NetworkGroup, ProbeMode, ProbeSample } from '@shared/types';
+import type { DeviceClass, HostRecord, HourlyRollup, NetworkAdapterInfo, NetworkGroup, ProbeMode, ProbeSample } from '@shared/types';
+import { formatUptime, summarizeRollups } from '@shared/rollups';
 import { deviceClassLabel, formatRelativeTime, formatRtt, statusColor } from '../utils/format';
 import { DeviceIcon } from './DeviceIcon';
+
+/** 0 = live; 1/6/24 h use raw samples; 7 and 30 days use hourly summaries. */
+const HISTORY_WINDOWS = [0, 1, 6, 24, 168, 720] as const;
+type HistoryWindow = (typeof HISTORY_WINDOWS)[number];
+type ChartPoint = ProbeSample & { lossPct?: number };
 
 interface HostInspectorProps {
   host: HostRecord | null;
@@ -51,8 +57,9 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
   const [scanningPorts, setScanningPorts] = useState(false);
   const [wolStatus, setWolStatus] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [historyHours, setHistoryHours] = useState<0 | 1 | 6 | 24>(0);
+  const [historyHours, setHistoryHours] = useState<HistoryWindow>(0);
   const [dbHistory, setDbHistory] = useState<ProbeSample[]>([]);
+  const [rollups, setRollups] = useState<HourlyRollup[] | null>(null);
   const [probeOpen, setProbeOpen] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -67,14 +74,37 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
   }, [host?.id]);
 
   useEffect(() => {
-    if (!host || historyHours === 0) {
-      setDbHistory([]);
-      return;
+    setDbHistory([]);
+    setRollups(null);
+    if (!host || historyHours === 0) return;
+    let cancelled = false;
+    if (historyHours >= 168) {
+      void window.orb.getHostRollups(host.id, historyHours / 24).then((r) => {
+        if (!cancelled) setRollups(r);
+      });
+    } else {
+      void window.orb.getHostHistory(host.id, historyHours).then((r) => {
+        if (!cancelled) setDbHistory(r);
+      });
     }
-    void window.orb.getHostHistory(host.id, historyHours).then(setDbHistory);
+    return () => {
+      cancelled = true;
+    };
   }, [host?.id, historyHours]);
 
-  const samples = historyHours === 0 ? host?.recentSamples || [] : dbHistory;
+  const rollupSummary = useMemo(() => summarizeRollups(rollups ?? []), [rollups]);
+  const samples: ChartPoint[] = useMemo(() => {
+    if (historyHours === 0) return host?.recentSamples || [];
+    if (historyHours < 168) return dbHistory;
+    return (rollups ?? []).map((r) => ({
+      t: r.t,
+      ok: r.ok > 0,
+      rttMs: r.avgRttMs,
+      status: r.ok === r.sent ? 'Success' : 'Loss',
+      mode: host?.probe.mode ?? 'icmp',
+      lossPct: r.sent > 0 ? (r.sent - r.ok) / r.sent : 0,
+    }));
+  }, [historyHours, host?.recentSamples, host?.probe.mode, dbHistory, rollups]);
 
   // Render HiDPI precision oscilloscope waveform for this host
   useEffect(() => {
@@ -113,12 +143,15 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
     const rtts = samples.map((s) => s.rttMs).filter((v): v is number => v !== null);
     const maxV = Math.max(10, ...(rtts.length ? rtts : [10])) * 1.22;
 
-    // Packet-loss vertical red markers
+    // Packet-loss vertical red markers (hourly points shade by how much of the hour was lost)
+    const barW = Math.max(1, Math.min(3, w / samples.length));
     samples.forEach((s, i) => {
-      if (!s.ok) {
+      const loss = s.lossPct ?? (s.ok ? 0 : 1);
+      // In hourly views, a stray lost probe (<1% of the hour) isn't worth a marker.
+      if (loss > 0 && (s.lossPct === undefined || loss >= 0.01)) {
         const x = (i / Math.max(1, samples.length - 1)) * w;
-        ctx.fillStyle = 'rgba(244, 63, 94, 0.35)';
-        ctx.fillRect(Math.max(0, x - 1.5), 0, 3, h);
+        ctx.fillStyle = `rgba(244, 63, 94, ${(0.12 + 0.28 * loss).toFixed(2)})`;
+        ctx.fillRect(Math.max(0, x - barW / 2), 0, barW, h);
       }
     });
 
@@ -332,7 +365,7 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
               Latency Telemetry ({host.probe.mode.toUpperCase()})
             </span>
             <div className="flex items-center gap-1">
-              {([0, 1, 6, 24] as const).map((hrs) => (
+              {HISTORY_WINDOWS.map((hrs) => (
                 <button
                   key={hrs}
                   onClick={() => setHistoryHours(hrs)}
@@ -342,13 +375,30 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
                     color: historyHours === hrs ? 'var(--orb-accent)' : 'var(--orb-text-dim)',
                   }}
                 >
-                  {hrs === 0 ? 'LIVE' : `${hrs}H`}
+                  {hrs === 0 ? 'LIVE' : hrs >= 168 ? `${hrs / 24}D` : `${hrs}H`}
                 </button>
               ))}
             </div>
           </div>
 
           <canvas ref={canvasRef} className="w-full h-28 rounded-lg" style={{ backgroundColor: 'var(--orb-bg)' }} />
+
+          {historyHours >= 168 && rollups !== null && (
+            <div className="mt-2 text-[11px] font-mono-tabular" style={{ color: 'var(--orb-text-muted)' }}>
+              {rollupSummary.sent === 0 ? (
+                'No hourly history yet. It builds up while Orb runs.'
+              ) : (
+                <>
+                  Uptime{' '}
+                  <span className={rollupSummary.uptimePct >= 99.9 ? 'text-emerald-400' : rollupSummary.uptimePct >= 99 ? 'text-amber-400' : 'text-rose-400'}>
+                    {formatUptime(rollupSummary.uptimePct)}
+                  </span>{' '}
+                  over {historyHours / 24} days · {rollupSummary.sent.toLocaleString('en-US')} probes · avg {formatRtt(rollupSummary.avgRttMs)}
+                  {rollupSummary.hours < historyHours && ` · ${rollupSummary.hours} h recorded`}
+                </>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-4 gap-2 mt-2.5 text-center font-mono-tabular">
             <div className="rounded-lg p-1.5" style={{ backgroundColor: 'var(--orb-panel)' }}>

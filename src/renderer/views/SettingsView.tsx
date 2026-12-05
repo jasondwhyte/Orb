@@ -333,13 +333,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="flex items-center gap-2 text-xs">
-            <span style={{ color: 'var(--orb-text-muted)' }}>History Retention (hours):</span>
+            <span style={{ color: 'var(--orb-text-muted)' }}>Every probe (hours):</span>
             <input
               type="number"
               min={1}
               max={720}
               defaultValue={settings.historyRetentionHours}
               onBlur={(e) => patch({ historyRetentionHours: Math.max(1, Number(e.target.value) || 24) })}
+              title="Individual probe results, used by the 1H/6H/24H charts"
+              className="w-20 h-8 px-2 rounded-lg border font-mono-tabular"
+              style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+            />
+            <span style={{ color: 'var(--orb-text-muted)' }}>Hourly summaries (days):</span>
+            <input
+              type="number"
+              min={7}
+              max={730}
+              defaultValue={settings.rollupRetentionDays}
+              onBlur={(e) => patch({ rollupRetentionDays: Math.min(730, Math.max(7, Math.round(Number(e.target.value)) || 90)) })}
+              title="Uptime and average latency per hour, used by the 7D/30D charts"
               className="w-20 h-8 px-2 rounded-lg border font-mono-tabular"
               style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
             />

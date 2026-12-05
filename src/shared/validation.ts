@@ -253,6 +253,7 @@ export function validateSettingsPatch(patch: unknown): Partial<AppSettings> {
   if (raw.degradedLossPct !== undefined) raw.degradedLossPct = numberInRange(raw.degradedLossPct, 'Degraded loss (%)', 0, 100);
   if (raw.offlineAfterFailures !== undefined) raw.offlineAfterFailures = intInRange(raw.offlineAfterFailures, 'Offline after failures', 1, 100);
   if (raw.historyRetentionHours !== undefined) raw.historyRetentionHours = numberInRange(raw.historyRetentionHours, 'History retention (hours)', 1, 24 * 365);
+  if (raw.rollupRetentionDays !== undefined) raw.rollupRetentionDays = intInRange(raw.rollupRetentionDays, 'Summary retention (days)', 7, 730);
   if (raw.soundVolume !== undefined) raw.soundVolume = numberInRange(raw.soundVolume, 'Sound volume', 0, 1);
   if (raw.webhookFormat !== undefined && !['generic', 'discord', 'slack', 'teams'].includes(raw.webhookFormat)) fail('Webhook format is not supported');
   return raw;

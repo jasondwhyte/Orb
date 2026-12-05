@@ -7,6 +7,7 @@ import type {
   DnsBenchmarkEntry,
   ExportRequest,
   HostRecord,
+  HourlyRollup,
   HttpTimingResult,
   NativePingResult,
   NetworkAdapterInfo,
@@ -63,6 +64,8 @@ export interface OrbApi {
   deepScanHost: (hostId: string, customPorts?: number[]) => Promise<HostRecord | null>;
   pingHostNow: (hostId: string) => Promise<void>;
   getHostHistory: (hostId: string, hours?: number) => Promise<ProbeSample[]>;
+  /** Hourly summaries (sent/ok/latency) for the last `days` days. */
+  getHostRollups: (hostId: string, days: number) => Promise<HourlyRollup[]>;
   sendWol: (mac: string, broadcastAddress?: string) => Promise<{ ok: boolean; error?: string }>;
 
   // Diagnostics Workbench
@@ -139,6 +142,7 @@ const api: OrbApi = {
   deepScanHost: (hostId, customPorts) => ipcRenderer.invoke('orb:host:deepScan', hostId, customPorts),
   pingHostNow: (hostId) => ipcRenderer.invoke('orb:host:pingNow', hostId),
   getHostHistory: (hostId, hours) => ipcRenderer.invoke('orb:host:history', hostId, hours),
+  getHostRollups: (hostId, days) => ipcRenderer.invoke('orb:host:rollups', hostId, days),
   sendWol: (mac, broadcastAddress) => ipcRenderer.invoke('orb:host:wol', mac, broadcastAddress),
 
   runAdhocPing: (params) => ipcRenderer.invoke('orb:diag:ping', params),

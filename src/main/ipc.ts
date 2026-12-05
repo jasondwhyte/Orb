@@ -119,6 +119,10 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     const h = observatory.getHost(hostId);
     return h ? h.recentSamples.filter((s) => s.t >= since) : [];
   });
+  handle('orb:host:rollups', (_ev, hostId: unknown, days: unknown = 7) => {
+    if (typeof hostId !== 'string') return [];
+    return db.getHostRollups(hostId, Date.now() - validateNumber(days, 'History window (days)', 1, 730) * 24 * 3600 * 1000);
+  });
   handle('orb:host:wol', (_ev, rawMac: unknown, rawBroadcast?: unknown) => {
     let target: { mac: string; broadcastAddress?: string };
     try {
@@ -204,7 +208,9 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
 
   handle('orb:settings:update', (_ev, patch: unknown) => observatory.updateSettings(validateSettingsPatch(patch)));
   handle('orb:storage:stats', () => db.getStorageStats());
-  handle('orb:storage:prune', (_ev, hours: unknown) => db.pruneHistory(validateNumber(hours, 'Retention (hours)', 1, 24 * 365)));
+  handle('orb:storage:prune', (_ev, hours: unknown) =>
+    db.pruneHistory(validateNumber(hours, 'Retention (hours)', 1, 24 * 365), observatory.getSettings().rollupRetentionDays),
+  );
 
   handle('orb:export', async (_ev, req: ExportRequest) => {
     const { content, extension } = generateExportContent(req, observatory.getNetworks(), observatory.getHosts(), alerts.getEvents());
