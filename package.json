@@ -15,7 +15,8 @@
     "dev": "pnpm run build:native && pnpm run build:icons && pnpm run build:main && concurrently -k \"pnpm run dev:renderer\" \"wait-on http://127.0.0.1:5173 && cross-env ORB_DEV_URL=http://127.0.0.1:5173 electron .\"",
     "start": "pnpm run build && electron .",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
-    "test": "pnpm run build:native && vitest run",
+    "test": "vitest run",
+    "test:native": "pnpm run build:native && vitest run",
     "package:dir": "pnpm run build && electron-builder --win --dir",
     "package:nsis": "pnpm run build && electron-builder --win nsis",
     "install:local": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1"

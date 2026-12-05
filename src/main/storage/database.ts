@@ -27,7 +27,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   soundVolume: 0.35,
   webhookUrl: '',
   webhookFormat: 'generic',
-  autoDiscoverOnStartup: true,
+  // Active sweeps send traffic to every address on the subnet; only do that when asked.
+  autoDiscoverOnStartup: false,
   discoveryDefaults: {
     profile: 'standard',
     useIcmp: true,
@@ -37,7 +38,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     useNetbios: true,
     useReverseDns: true,
     useTailscale: true,
-    usePortScan: true,
+    // Port scanning is opt-in (Discovery Lab "Deep Audit" or a custom profile).
+    usePortScan: false,
     portPreset: 'top12',
     customPorts: [22, 80, 443, 3389, 8080],
     icmpTimeoutMs: 750,
@@ -216,6 +218,48 @@ export class OrbDatabase {
       this.useSqlite = false;
       this.db = null;
     }
+    this.migrate();
+  }
+
+  private getSchemaVersion(): number {
+    if (this.useSqlite && this.db) {
+      const row = this.db.prepare('SELECT value FROM kv WHERE key = ?').get('schemaVersion');
+      return row ? Number(row.value) || 1 : 1;
+    }
+    return Number((this.readFallback() as { schemaVersion?: number }).schemaVersion) || 1;
+  }
+
+  private setSchemaVersion(v: number): void {
+    if (this.useSqlite && this.db) {
+      this.db
+        .prepare('INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+        .run('schemaVersion', String(v));
+      return;
+    }
+    const fb = this.readFallback() as Record<string, unknown>;
+    fb.schemaVersion = v;
+    this.writeFallback(fb);
+  }
+
+  /**
+   * v1 -> v2: v0.1.0 swept every local subnet at launch and every 10 minutes by default.
+   * Those were defaults, not choices, so turn them off; anything the user set differently is kept.
+   */
+  private migrate(): void {
+    if (this.getSchemaVersion() >= 2) return;
+    for (const net of this.loadNetworks()) {
+      if (net.isSystemManaged && net.kind === 'local' && net.autoScanMinutes === 10) {
+        this.saveNetwork({ ...net, autoScanMinutes: 0 });
+      }
+    }
+    const hasSavedSettings = this.useSqlite && this.db
+      ? Boolean(this.db.prepare('SELECT value FROM kv WHERE key = ?').get('settings'))
+      : Boolean(this.readFallback().settings);
+    if (hasSavedSettings) {
+      const settings = this.loadSettings();
+      if (settings.autoDiscoverOnStartup) this.saveSettings({ ...settings, autoDiscoverOnStartup: false });
+    }
+    this.setSchemaVersion(2);
   }
 
   public getStorageStats(): { engine: 'sqlite' | 'json'; dbPath: string; sizeBytes: number; sampleCount: number } {
@@ -317,6 +361,7 @@ export class OrbDatabase {
 
   public deleteNetwork(id: string): void {
     if (this.useSqlite && this.db) {
+      this.db.prepare('DELETE FROM probe_samples WHERE host_id IN (SELECT id FROM hosts WHERE network_id = ?)').run(id);
       this.db.prepare('DELETE FROM networks WHERE id = ?').run(id);
       this.db.prepare('DELETE FROM hosts WHERE network_id = ?').run(id);
       return;

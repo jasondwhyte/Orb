@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import type { NetworkAdapterInfo, NetworkKind } from '@shared/types';
-import { expandTargets } from '@shared/cidr';
+import { expandTargets, parseCidr } from '@shared/cidr';
+import { friendlyIpcError, MAX_CUSTOM_TARGETS } from '@shared/validation';
+
+const SWEEP_LIMIT = 512;
 
 const COLORS = ['#22d3a7', '#38bdf8', '#a78bfa', '#f59e0b', '#fb7185', '#34d399', '#818cf8', '#f97316'];
 
@@ -21,8 +24,18 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
   const [autoScanMinutes, setAutoScanMinutes] = useState(0);
   const [scanImmediately, setScanImmediately] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   if (!open) return null;
+
+  const customCount = customTargetsText.trim() ? expandTargets(customTargetsText, MAX_CUSTOM_TARGETS + 1).length : 0;
+  const parsedCidr = parseCidr(cidr.trim());
+  const sizeHint =
+    customCount > MAX_CUSTOM_TARGETS
+      ? `Only the first ${MAX_CUSTOM_TARGETS} targets will be kept.`
+      : !customCount && parsedCidr && parsedCidr.hostCount > SWEEP_LIMIT
+        ? `This range has ${parsedCidr.hostCount.toLocaleString('en-US')} addresses. Each sweep covers the first ${SWEEP_LIMIT}; split it into /23 or smaller networks to cover it all.`
+        : null;
 
   const activeIps = adapters
     .filter((a) => a.status === 'Up')
@@ -32,8 +45,9 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
     e.preventDefault();
     if (!name.trim()) return;
     setSubmitting(true);
+    setError(null);
     try {
-      const parsedCustom = customTargetsText.trim() ? expandTargets(customTargetsText, 512) : undefined;
+      const parsedCustom = customTargetsText.trim() ? expandTargets(customTargetsText, MAX_CUSTOM_TARGETS) : undefined;
       const net = await window.orb.addNetwork({
         name: name.trim(),
         kind,
@@ -49,6 +63,8 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
       setName('');
       setCustomTargetsText('');
       onClose();
+    } catch (err) {
+      setError(friendlyIpcError(err));
     } finally {
       setSubmitting(false);
     }
@@ -202,6 +218,17 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
             <span>Sweep immediately</span>
           </label>
         </div>
+
+        {sizeHint && (
+          <p className="text-[11px] rounded-lg border px-3 py-2" style={{ color: '#f59e0b', borderColor: 'rgba(245,158,11,0.35)' }}>
+            {sizeHint}
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="text-[11px] rounded-lg border px-3 py-2" style={{ color: '#fb7185', borderColor: 'rgba(244,63,94,0.4)' }}>
+            {error}
+          </p>
+        )}
 
         <div className="flex justify-end gap-2 pt-2 border-t" style={{ borderColor: 'var(--orb-border)' }}>
           <button

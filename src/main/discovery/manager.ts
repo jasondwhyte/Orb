@@ -11,7 +11,7 @@ import type {
   ProbeConfig,
   SnapshotDiff,
 } from '../../shared/types';
-import { expandTargets, ipInCidr, isApipaIpv4, isTailscaleIp, isValidIpv4, smartScanCidr } from '../../shared/cidr';
+import { expandTargets, ipInCidr, isApipaIpv4, isTailscaleIp, isValidIpv4, parseCidr, smartScanCidr } from '../../shared/cidr';
 import { inferDeviceClass, lookupVendor } from '../../shared/oui';
 import type { NativeBridge } from '../nativeBridge';
 import type { OrbDatabase } from '../storage/database';
@@ -23,6 +23,29 @@ import { PORT_PRESETS, scanHostPorts } from './ports';
 import { discoverTailscalePeers } from './tailscale';
 
 const NETWORK_PALETTE = ['#22d3a7', '#38bdf8', '#a78bfa', '#f59e0b', '#fb7185', '#34d399', '#60a5fa', '#c084fc'];
+
+/** Most addresses one sweep will probe. Larger ranges are cut and the user is told. */
+export const SCAN_ADDRESS_LIMIT = 512;
+
+export interface ScanResult {
+  foundCount: number;
+  newCount: number;
+  /** Set when only part of the network's range was swept. */
+  limitedNote?: string;
+}
+
+/** Drop keys whose value is undefined so a partial update never erases stored data. */
+function definedOnly<T extends object>(patch: T): Partial<T> {
+  const out: Partial<T> = {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (v !== undefined) (out as Record<string, unknown>)[k] = v;
+  }
+  return out;
+}
+
+function usableIpv4(nic: NetworkAdapterInfo) {
+  return nic.ipv4.find((a) => !isApipaIpv4(a.address) && a.address !== '127.0.0.1');
+}
 
 export function createInitialStats(): HostStats {
   return {
@@ -71,6 +94,10 @@ export class ObservatoryManager {
   private tailscaleAvailable = false;
   private autoScanTimers = new Map<string, NodeJS.Timeout>();
   private nicPollTimer: NodeJS.Timeout | null = null;
+  private adapterSignature = '';
+  private initialized = false;
+  private syncing = false;
+  private limitWarned = new Set<string>();
 
   private onStateMutated: (reason: string) => void;
   private onScanProgress: (network: NetworkGroup) => void;
@@ -143,6 +170,7 @@ export class ObservatoryManager {
   public async initialize(): Promise<void> {
     await this.refreshAdapters(true);
     await this.syncSystemNetworks();
+    this.initialized = true;
 
     // Poll Windows NIC TX/RX counters every 2 seconds
     this.nicPollTimer = setInterval(() => {
@@ -196,6 +224,20 @@ export class ObservatoryManager {
       }
 
       this.adapters = fresh;
+
+      // Pick up networks that appear while Orb is running (Wi-Fi join, VPN connect, dock).
+      const signature = fresh
+        .filter((n) => n.status === 'Up' && usableIpv4(n))
+        .map((n) => `${n.id}=${usableIpv4(n)!.cidr}`)
+        .sort()
+        .join('|');
+      if (signature !== this.adapterSignature) {
+        const firstRead = this.adapterSignature === '';
+        this.adapterSignature = signature;
+        if (this.initialized && !firstRead && !this.syncing) {
+          void this.syncSystemNetworks();
+        }
+      }
       return fresh;
     } catch {
       return this.adapters;
@@ -203,6 +245,16 @@ export class ObservatoryManager {
   }
 
   private async syncSystemNetworks(): Promise<void> {
+    if (this.syncing) return;
+    this.syncing = true;
+    try {
+      await this.syncSystemNetworksInner();
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  private async syncSystemNetworksInner(): Promise<void> {
     const tsSnap = await discoverTailscalePeers();
     this.tailscaleAvailable = tsSnap.available;
 
@@ -210,7 +262,7 @@ export class ObservatoryManager {
     let colorIdx = 0;
     for (const nic of this.adapters) {
       if (nic.status !== 'Up') continue;
-      const v4 = nic.ipv4.find((a) => !isApipaIpv4(a.address) && a.address !== '127.0.0.1');
+      const v4 = usableIpv4(nic);
       if (!v4) continue;
 
       const isTs = nic.name.toLowerCase().includes('tailscale') || isTailscaleIp(v4.address);
@@ -243,7 +295,8 @@ export class ObservatoryManager {
           gatewayIp: nic.gateways[0],
           broadcastIp: v4.broadcastAddress,
           enabled: true,
-          autoScanMinutes: kind === 'local' ? 10 : 0,
+          // Active sweeps are opt-in: users enable periodic scans per network in Discovery Lab.
+          autoScanMinutes: 0,
           scanStatus: 'idle',
           scanProgress: 0,
           isSystemManaged: true,
@@ -301,7 +354,18 @@ export class ObservatoryManager {
 
     // 3. Seed instant passive Windows ARP table entries & Tailscale peers right away (0ms wait!)
     await this.seedFromArpAndTailscale(tsSnap);
+    if (this.initialized) this.rebuildAutoScanTimers();
     this.onStateMutated('networks');
+  }
+
+  /**
+   * False when the network is tied to a Windows adapter that is currently down or gone, so the
+   * scheduler can stop probing (and alerting on) hosts that cannot possibly answer.
+   */
+  public isNetworkReachable(net: NetworkGroup): boolean {
+    if (!net.interfaceId || this.adapters.length === 0) return true;
+    const nic = this.adapters.find((a) => a.id === net.interfaceId);
+    return Boolean(nic && nic.status === 'Up');
   }
 
   private async seedFromArpAndTailscale(tsSnap?: Awaited<ReturnType<typeof discoverTailscalePeers>>): Promise<void> {
@@ -429,7 +493,10 @@ export class ObservatoryManager {
     if (!existing) return false;
     this.networks.delete(id);
     for (const [hid, h] of this.hosts) {
-      if (h.networkId === id) this.hosts.delete(hid);
+      if (h.networkId === id) {
+        this.hosts.delete(hid);
+        this.alerts.forgetHost(hid);
+      }
     }
     this.db.deleteNetwork(id);
     this.rebuildAutoScanTimers();
@@ -437,7 +504,8 @@ export class ObservatoryManager {
     return true;
   }
 
-  public upsertHost(networkId: string, ip: string, patch: Partial<HostRecord> = {}): { host: HostRecord; isNew: boolean; macChanged?: { oldMac: string; newMac: string } } {
+  public upsertHost(networkId: string, ip: string, rawPatch: Partial<HostRecord> = {}): { host: HostRecord; isNew: boolean; macChanged?: { oldMac: string; newMac: string } } {
+    const patch = definedOnly(rawPatch);
     const cleanIp = ip.trim();
     const id = `${networkId}::${cleanIp}`;
     const existing = this.hosts.get(id);
@@ -503,8 +571,18 @@ export class ObservatoryManager {
       recentSamples: patch.recentSamples || existing.recentSamples,
     };
 
+    // Don't let a scan that learned nothing downgrade a known type to "unknown".
+    if (patch.deviceClass === 'unknown' && existing.deviceClass !== 'unknown') {
+      merged.deviceClass = existing.deviceClass;
+    }
+    // A device type the user picked by hand always wins over discovery.
+    if (existing.deviceClassLocked) {
+      merged.deviceClass = existing.deviceClass;
+      merged.deviceClassLocked = true;
+    }
+
     // Re-evaluate device class if we got better info and user didn't lock a custom class
-    if (merged.deviceClass === 'unknown' || patch.ports || patch.mdnsServices || patch.ssdpInfo || patch.netbiosInfo) {
+    if (!merged.deviceClassLocked && (merged.deviceClass === 'unknown' || patch.ports || patch.mdnsServices || patch.ssdpInfo || patch.netbiosInfo)) {
       const cls = inferDeviceClass({
         ip: merged.ip,
         isGateway: net?.gatewayIp === merged.ip,
@@ -538,6 +616,10 @@ export class ObservatoryManager {
       networkId: existing.networkId,
       probe: patch.probe ? { ...existing.probe, ...patch.probe } : existing.probe,
     };
+    // Choosing a type locks it; choosing "unknown" hands it back to discovery.
+    if (patch.deviceClass !== undefined && patch.deviceClass !== existing.deviceClass) {
+      updated.deviceClassLocked = patch.deviceClass !== 'unknown';
+    }
     this.hosts.set(id, updated);
     this.db.saveHost(updated);
     this.onStateMutated('hosts');
@@ -547,6 +629,7 @@ export class ObservatoryManager {
   public deleteHost(id: string): boolean {
     if (!this.hosts.has(id)) return false;
     this.hosts.delete(id);
+    this.alerts.forgetHost(id);
     this.db.deleteHost(id);
     this.onStateMutated('hosts');
     return true;
@@ -602,7 +685,7 @@ export class ObservatoryManager {
     return updated;
   }
 
-  public async scanNetwork(networkId: string, optionsOverride?: Partial<DiscoveryOptions>): Promise<{ foundCount: number; newCount: number }> {
+  public async scanNetwork(networkId: string, optionsOverride?: Partial<DiscoveryOptions>): Promise<ScanResult> {
     const net = this.networks.get(networkId);
     if (!net) return { foundCount: 0, newCount: 0 };
     if (net.scanStatus === 'scanning') return { foundCount: 0, newCount: 0 };
@@ -702,8 +785,26 @@ export class ObservatoryManager {
       }
 
       // Local / Virtual / Custom CIDR sweep!
-      const scanCidr = net.sourceIp && net.cidr.includes('/') ? smartScanCidr(net.sourceIp, net.cidr) : net.cidr;
-      const targetIps = net.customTargets && net.customTargets.length > 0 ? net.customTargets : expandTargets(scanCidr, 512);
+      const isWatchlist = Boolean(net.customTargets && net.customTargets.length > 0);
+      const isBaselineScan = !net.lastScanAt;
+      const scanCidr = !isWatchlist && net.sourceIp && net.cidr.includes('/') ? smartScanCidr(net.sourceIp, net.cidr) : net.cidr;
+      const targetIps = isWatchlist ? net.customTargets! : expandTargets(scanCidr, SCAN_ADDRESS_LIMIT);
+
+      // Say so whenever the sweep covers less than the network's full range.
+      const limitNotes: string[] = [];
+      if (!isWatchlist) {
+        const full = parseCidr(net.cidr);
+        const scoped = parseCidr(scanCidr);
+        if (full && scoped && scanCidr !== net.cidr) {
+          limitNotes.push(`Swept only ${scanCidr} around this PC's address; the full ${net.cidr} has ${full.hostCount.toLocaleString('en-US')} addresses.`);
+        }
+        if (scoped && scoped.hostCount > targetIps.length) {
+          limitNotes.push(
+            `Swept the first ${targetIps.length} of ${scoped.hostCount.toLocaleString('en-US')} addresses in ${scanCidr}. Split it into /23 or smaller networks to cover the rest.`,
+          );
+        }
+      }
+      const limitedNote = limitNotes.length > 0 ? limitNotes.join(' ') : undefined;
       const sourceIp = opts.sourceIp || net.sourceIp;
       const isStealth = opts.profile === 'stealth';
 
@@ -876,7 +977,8 @@ export class ObservatoryManager {
 
         if (isNew) {
           newCount++;
-          if (!host.trusted) {
+          // The first sweep of a network is the baseline: everything is "new", so stay quiet.
+          if (!host.trusted && !isBaselineScan) {
             this.alerts.evaluateDiscoveryEvent(
               'new_unknown_device',
               host,
@@ -901,17 +1003,37 @@ export class ObservatoryManager {
         severity: 'info',
         kind: 'scan_completed',
         networkId: net.id,
-        title: `Discovery complete on ${net.name}`,
-        detail: `Found ${foundIps.size} active device(s) (${newCount} new) across ${scanCidr}`,
+        title: isBaselineScan ? `Baseline discovery complete on ${net.name}` : `Discovery complete on ${net.name}`,
+        detail: `Found ${foundIps.size} active device(s) (${newCount} new) across ${isWatchlist ? `${targetIps.length} targets` : scanCidr}${
+          isBaselineScan && newCount > 0 ? '. New-device alerts start from the next sweep.' : ''
+        }`,
       });
 
+      if (limitedNote && !this.limitWarned.has(net.id)) {
+        this.limitWarned.add(net.id);
+        this.alerts.emitEvent({
+          severity: 'warning',
+          kind: 'scan_limited',
+          networkId: net.id,
+          title: `Only part of ${net.name} was swept`,
+          detail: limitedNote,
+        });
+      }
+
       this.onStateMutated('hosts');
-      return { foundCount: foundIps.size, newCount };
+      return { foundCount: foundIps.size, newCount, limitedNote };
     } catch (err) {
       net.scanStatus = 'idle';
       net.scanProgress = 0;
       net.scanStage = undefined;
       this.onScanProgress({ ...net });
+      this.alerts.emitEvent({
+        severity: 'warning',
+        kind: 'scan_completed',
+        networkId: net.id,
+        title: `Discovery failed on ${net.name}`,
+        detail: err instanceof Error ? err.message : String(err),
+      });
       throw err;
     }
   }

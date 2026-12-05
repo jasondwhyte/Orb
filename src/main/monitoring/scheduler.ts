@@ -126,13 +126,21 @@ export class MonitorScheduler {
     if (this.paused) return;
     const now = Date.now();
     const hosts = this.observatory.getHosts();
-    const enabledNetIds = new Set(this.observatory.getNetworks().filter((n) => n.enabled).map((n) => n.id));
+    const networks = this.observatory.getNetworks();
+    const enabledNetIds = new Set(networks.filter((n) => n.enabled).map((n) => n.id));
+    const unreachableNetIds = new Set(networks.filter((n) => !this.observatory.isNetworkReachable(n)).map((n) => n.id));
 
     const dueIcmp: HostRecord[] = [];
     const dueOther: HostRecord[] = [];
 
     for (const h of hosts) {
       if (!h.monitoringEnabled || !enabledNetIds.has(h.networkId)) continue;
+      if (unreachableNetIds.has(h.networkId)) {
+        // The adapter for this network is down (laptop left the Wi-Fi, VPN disconnected).
+        // Probing would only produce a burst of false "offline" alerts, so park the host.
+        this.parkHost(h);
+        continue;
+      }
       if (this.inFlight.has(h.id)) continue;
 
       const due = this.nextRunAt.get(h.id) ?? 0;
@@ -315,6 +323,17 @@ export class MonitorScheduler {
       stats: { ...host.stats },
       latestSample: sample,
     });
+  }
+
+  private parkHost(host: HostRecord): void {
+    if (host.status === 'unknown' && host.stats.consecutiveFailures === 0) return;
+    host.status = 'unknown';
+    host.stats.consecutiveFailures = 0;
+    host.stats.consecutiveSuccesses = 0;
+    host.stats.lastRttMs = null;
+    this.nextRunAt.set(host.id, 0);
+    this.dirtyHosts.add(host.id);
+    this.pendingUiUpdates.set(host.id, { id: host.id, status: host.status, stats: { ...host.stats } });
   }
 
   private emitUiFlush(force: boolean): void {

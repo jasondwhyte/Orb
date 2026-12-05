@@ -1,9 +1,21 @@
 import type { ExportRequest, HostRecord, NetworkGroup, OrbEvent } from '../../shared/types';
 
-function csvCell(val: unknown): string {
-  const s = val === null || val === undefined ? '' : String(val);
+/**
+ * Quote a CSV cell. Text that starts with = + - @ (or a tab/CR) is prefixed with an apostrophe
+ * so Excel and Sheets treat it as text, not a formula: hostnames, mDNS names and SSDP friendly
+ * names come from devices on the network and must not be able to run formulas when opened.
+ */
+export function csvCell(val: unknown): string {
+  let s = val === null || val === undefined ? '' : String(val);
+  if (typeof val === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
+}
+
+/** Keep device-supplied text from breaking Markdown table rows or injecting markup. */
+export function mdCell(val: unknown): string {
+  const s = val === null || val === undefined ? '' : String(val);
+  return s.replace(/[\r\n]+/g, ' ').replace(/[|\\`*_<>\[\]]/g, (c) => `\\${c}`);
 }
 
 function escapeHtml(s: string): string {
@@ -104,19 +116,19 @@ export function generateExportContent(
       `| Network | IP | Name | Status | Vendor / Class | Last RTT | Avg / P95 | Jitter | Loss % | Open Ports |`,
       `|---|---|---|---|---|---:|---:|---:|---:|---|`,
       ...filteredHosts.map((h) => {
-        const netName = netMap.get(h.networkId)?.name || h.networkId;
-        const name = h.alias || h.hostname || '—';
+        const netName = mdCell(netMap.get(h.networkId)?.name || h.networkId);
+        const name = mdCell(h.alias || h.hostname || '—');
         const ports = h.ports
           .filter((p) => p.open)
           .map((p) => p.port)
           .join(', ');
-        return `| ${netName} | \`${h.ip}\` | ${name} | ${h.status.toUpperCase()} | ${h.vendor || h.deviceClass} | ${h.stats.lastRttMs !== null ? `${h.stats.lastRttMs}ms` : '—'} | ${h.stats.avgRttMs !== null ? `${h.stats.avgRttMs}/${h.stats.p95RttMs ?? '—'}ms` : '—'} | ${h.stats.jitterMs !== null ? `${h.stats.jitterMs}ms` : '—'} | ${h.stats.lossPct}% | ${ports || '—'} |`;
+        return `| ${netName} | \`${h.ip}\` | ${name} | ${h.status.toUpperCase()} | ${mdCell(h.vendor || h.deviceClass)} | ${h.stats.lastRttMs !== null ? `${h.stats.lastRttMs}ms` : '—'} | ${h.stats.avgRttMs !== null ? `${h.stats.avgRttMs}/${h.stats.p95RttMs ?? '—'}ms` : '—'} | ${h.stats.jitterMs !== null ? `${h.stats.jitterMs}ms` : '—'} | ${h.stats.lossPct}% | ${ports || '—'} |`;
       }),
     ];
     if (req.includeEvents && filteredEvents.length > 0) {
       lines.push('', '## Recent Events', '');
       for (const ev of filteredEvents.slice(0, 50)) {
-        lines.push(`- **${new Date(ev.timestamp).toLocaleTimeString()}** [${ev.severity.toUpperCase()}] ${ev.title} — ${ev.detail}`);
+        lines.push(`- **${new Date(ev.timestamp).toLocaleTimeString()}** [${ev.severity.toUpperCase()}] ${mdCell(ev.title)} — ${mdCell(ev.detail)}`);
       }
     }
     return { extension: 'md', mime: 'text/markdown', content: lines.join('\n') };

@@ -39,7 +39,7 @@ export interface OrbApi {
   }) => Promise<NetworkGroup>;
   updateNetwork: (id: string, patch: Partial<NetworkGroup>) => Promise<NetworkGroup | null>;
   deleteNetwork: (id: string) => Promise<boolean>;
-  scanNetwork: (networkId: string, options?: Partial<DiscoveryOptions>) => Promise<{ foundCount: number; newCount: number }>;
+  scanNetwork: (networkId: string, options?: Partial<DiscoveryOptions>) => Promise<{ foundCount: number; newCount: number; limitedNote?: string }>;
   scanAllNetworks: (options?: Partial<DiscoveryOptions>) => Promise<void>;
 
   // Hosts

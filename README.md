@@ -51,8 +51,24 @@ pnpm dev
 ```powershell
 pnpm run typecheck
 pnpm run build
-pnpm test
+pnpm test          # unit tests; run anywhere (uses a fake engine)
+pnpm test:native   # also compiles OrbEngine.exe and runs the live Win32 engine tests (Windows only)
 ```
+
+CI (`.github/workflows/ci.yml`) runs the type check, unit tests and JS builds on Linux, and the full build plus live engine tests on `windows-latest`.
+
+### Scanning behaviour
+
+Orb only sends active traffic (ICMP/ARP sweeps, port scans) when you ask it to:
+
+- Networks found on your adapters start with **periodic sweeps off**. Turn them on per network in **Discovery Lab → Auto-Rescan**.
+- **Discovery on startup** is off by default (**Engine Options**). At launch Orb only reads the Windows ARP cache.
+- The default sweep profile does not port-scan; use **Deep Audit** or a custom profile for that.
+- A sweep covers at most 512 addresses. Larger ranges are cut, and an event says which part was covered. Adapter subnets larger than /23 are swept as the /24 around this PC.
+- The first sweep of a network is its baseline; "new device" alerts start from the next sweep.
+- Networks that appear while Orb is running (Wi-Fi, VPN, dock) are picked up automatically. Hosts on a network whose adapter is down are paused instead of being reported offline.
+
+Upgrading from 0.1.0 turns off the old defaults (10-minute sweeps on adapter networks, discovery at startup) once; intervals you changed yourself are kept.
 
 ### Package & Install on Windows
 

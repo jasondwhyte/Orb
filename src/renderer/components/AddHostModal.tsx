@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { friendlyIpcError } from '@shared/validation';
 import { X } from 'lucide-react';
 import type { NetworkAdapterInfo, NetworkGroup, ProbeMode } from '@shared/types';
 
@@ -28,6 +29,8 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
   const [sourceIp, setSourceIp] = useState('');
   const [tagsText, setTagsText] = useState('');
   const [pinned, setPinned] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   if (!open) return null;
 
@@ -41,35 +44,43 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
     if (!cleanTarget) return;
 
     const targetNetId = networks.some((n) => n.id === networkId) ? networkId : networks[0]?.id || 'net-wan';
-    await window.orb.addHost({
-      networkId: targetNetId,
-      ip: cleanTarget,
-      alias: alias.trim() || undefined,
-      tags: tagsText
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-      pinned,
-      trusted: true,
-      probe: {
-        mode,
-        intervalMs,
-        timeoutMs,
-        payloadSize,
-        ttl,
-        dontFragment,
-        sourceIp: sourceIp || undefined,
-        tcpPort: mode === 'tcp' ? tcpPort : undefined,
-        httpUrl: mode === 'http' ? httpUrl.trim() || `https://${cleanTarget}` : undefined,
-        httpExpectedStatus: mode === 'http' ? httpExpectedStatus : undefined,
-        dnsQueryDomain: mode === 'dns' ? dnsQueryDomain.trim() || 'cloudflare.com' : undefined,
-        dnsRecordType: mode === 'dns' ? dnsRecordType : undefined,
-      },
-    });
-    setIp('');
-    setAlias('');
-    setHttpUrl('');
-    onClose();
+    setError(null);
+    setSubmitting(true);
+    try {
+      await window.orb.addHost({
+        networkId: targetNetId,
+        ip: cleanTarget,
+        alias: alias.trim() || undefined,
+        tags: tagsText
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        pinned,
+        trusted: true,
+        probe: {
+          mode,
+          intervalMs,
+          timeoutMs,
+          payloadSize,
+          ttl,
+          dontFragment,
+          sourceIp: sourceIp || undefined,
+          tcpPort: mode === 'tcp' ? tcpPort : undefined,
+          httpUrl: mode === 'http' ? httpUrl.trim() || `https://${cleanTarget}` : undefined,
+          httpExpectedStatus: mode === 'http' ? httpExpectedStatus : undefined,
+          dnsQueryDomain: mode === 'dns' ? dnsQueryDomain.trim() || 'cloudflare.com' : undefined,
+          dnsRecordType: mode === 'dns' ? dnsRecordType : undefined,
+        },
+      });
+      setIp('');
+      setAlias('');
+      setHttpUrl('');
+      onClose();
+    } catch (err) {
+      setError(friendlyIpcError(err));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -317,6 +328,12 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
           </div>
         </div>
 
+        {error && (
+          <p role="alert" className="text-[11px] rounded-lg border px-3 py-2" style={{ color: '#fb7185', borderColor: 'rgba(244,63,94,0.4)' }}>
+            {error}
+          </p>
+        )}
+
         <div className="flex items-center justify-between pt-2 border-t" style={{ borderColor: 'var(--orb-border)' }}>
           <label className="flex items-center gap-2 text-xs cursor-pointer">
             <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} className="accent-emerald-400" />
@@ -333,9 +350,10 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer"
+              disabled={submitting}
+              className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer disabled:opacity-50"
             >
-              Start Monitoring
+              {submitting ? 'Adding…' : 'Start Monitoring'}
             </button>
           </div>
         </div>

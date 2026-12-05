@@ -2,18 +2,16 @@ import { dialog, ipcMain, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
-import type {
-  AlertRule,
-  AppSettings,
-  BootstrapState,
-  DiscoveryOptions,
-  ExportRequest,
-  HostRecord,
-  NetworkGroup,
-  NetworkKind,
-  ProbeConfig,
-} from '../shared/types';
+import type { BootstrapState, DiscoveryOptions, ExportRequest } from '../shared/types';
 import { isValidIpv4 } from '../shared/cidr';
+import {
+  validateAlertRule,
+  validateHostInput,
+  validateHostPatch,
+  validateNetworkInput,
+  validateNetworkPatch,
+  validateSettingsPatch,
+} from '../shared/validation';
 import type { NativeBridge } from './nativeBridge';
 import type { OrbDatabase } from './storage/database';
 import type { AlertEngine } from './monitoring/alerts';
@@ -57,60 +55,33 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   ipcMain.handle('orb:adapters:refresh', () => observatory.refreshAdapters(false));
   ipcMain.handle('orb:monitor:setPaused', (_ev, paused: boolean) => scheduler.setPaused(Boolean(paused)));
 
-  ipcMain.handle(
-    'orb:network:add',
-    (
-      _ev,
-      input: {
-        name: string;
-        kind: NetworkKind;
-        cidr: string;
-        color?: string;
-        sourceIp?: string;
-        autoScanMinutes?: number;
-        customTargets?: string[];
-      },
-    ) => observatory.addNetwork(input),
-  );
-  ipcMain.handle('orb:network:update', (_ev, id: string, patch: Partial<NetworkGroup>) => observatory.updateNetwork(id, patch));
+  ipcMain.handle('orb:network:add', (_ev, input: unknown) => observatory.addNetwork(validateNetworkInput(input)));
+  ipcMain.handle('orb:network:update', (_ev, id: string, patch: unknown) => observatory.updateNetwork(id, validateNetworkPatch(patch)));
   ipcMain.handle('orb:network:delete', (_ev, id: string) => observatory.deleteNetwork(id));
   ipcMain.handle('orb:network:scan', (_ev, networkId: string, options?: Partial<DiscoveryOptions>) =>
     observatory.scanNetwork(networkId, options),
   );
   ipcMain.handle('orb:network:scanAll', (_ev, options?: Partial<DiscoveryOptions>) => observatory.scanAllNetworks(options));
 
-  ipcMain.handle(
-    'orb:host:add',
-    (
-      _ev,
-      input: {
-        networkId: string;
-        ip: string;
-        alias?: string;
-        hostname?: string;
-        tags?: string[];
-        probe?: Partial<ProbeConfig>;
-        pinned?: boolean;
-        trusted?: boolean;
-      },
-    ) => {
-      const net = observatory.getNetworks().find((n) => n.id === input.networkId);
-      const probe = { ...createDefaultProbe(observatory.getSettings(), net?.sourceIp), ...(input.probe || {}) };
-      const { host } = observatory.upsertHost(input.networkId, input.ip, {
-        alias: input.alias,
-        hostname: input.hostname,
-        tags: input.tags || [],
-        pinned: input.pinned ?? false,
-        trusted: input.trusted ?? true,
-        probe,
-        discoveredBy: ['manual'],
-      });
-      scheduler.triggerHostNow(host.id);
-      broadcastState('hosts');
-      return host;
-    },
-  );
-  ipcMain.handle('orb:host:update', (_ev, id: string, patch: Partial<HostRecord>) => observatory.updateHost(id, patch));
+  ipcMain.handle('orb:host:add', (_ev, raw: unknown) => {
+    const input = validateHostInput(raw);
+    const net = observatory.getNetworks().find((n) => n.id === input.networkId);
+    if (!net) throw new Error('That network no longer exists');
+    const probe = { ...createDefaultProbe(observatory.getSettings(), net.sourceIp), ...input.probe };
+    const { host } = observatory.upsertHost(input.networkId, input.ip, {
+      alias: input.alias,
+      hostname: input.hostname,
+      tags: input.tags,
+      pinned: input.pinned ?? false,
+      trusted: input.trusted ?? true,
+      probe,
+      discoveredBy: ['manual'],
+    });
+    scheduler.triggerHostNow(host.id);
+    broadcastState('hosts');
+    return host;
+  });
+  ipcMain.handle('orb:host:update', (_ev, id: string, patch: unknown) => observatory.updateHost(id, validateHostPatch(patch)));
   ipcMain.handle('orb:host:delete', (_ev, id: string) => observatory.deleteHost(id));
   ipcMain.handle('orb:host:deepScan', (_ev, hostId: string, customPorts?: number[]) => observatory.deepScanHost(hostId, customPorts));
   ipcMain.handle('orb:host:pingNow', (_ev, hostId: string) => {
@@ -177,8 +148,8 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     return runDnsBenchmark(domain || 'cloudflare.com', recordType || 'A', localDns);
   });
 
-  ipcMain.handle('orb:alerts:upsertRule', (_ev, rule: AlertRule) => {
-    const rules = alerts.upsertRule(rule);
+  ipcMain.handle('orb:alerts:upsertRule', (_ev, rule: unknown) => {
+    const rules = alerts.upsertRule(validateAlertRule(rule));
     broadcastState('alerts');
     return rules;
   });
@@ -214,7 +185,7 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   ipcMain.handle('orb:snapshot:delete', (_ev, id: string) => observatory.deleteSnapshot(id));
   ipcMain.handle('orb:snapshot:diff', (_ev, snapshotId: string) => observatory.diffSnapshot(snapshotId));
 
-  ipcMain.handle('orb:settings:update', (_ev, patch: Partial<AppSettings>) => observatory.updateSettings(patch));
+  ipcMain.handle('orb:settings:update', (_ev, patch: unknown) => observatory.updateSettings(validateSettingsPatch(patch)));
   ipcMain.handle('orb:storage:stats', () => db.getStorageStats());
   ipcMain.handle('orb:storage:prune', (_ev, hours: number) => db.pruneHistory(hours));
 
@@ -232,9 +203,12 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   });
 
   ipcMain.handle('orb:win:launchTool', async (_ev, params: { tool: 'rdp' | 'ssh' | 'smb' | 'http' | 'https'; target: string; port?: number }) => {
-    const target = params.target.trim();
+    const target = typeof params?.target === 'string' ? params.target.trim() : '';
     if (!isSafeHostTarget(target)) {
       return { ok: false, error: 'Invalid host target' };
+    }
+    if (params.port !== undefined && !(Number.isInteger(params.port) && params.port >= 1 && params.port <= 65535)) {
+      return { ok: false, error: 'Invalid port' };
     }
 
     try {

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, Tray, nativeImage, screen } from 'electron';
+import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, screen } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -76,6 +76,7 @@ function getBootstrap(): BootstrapState {
     settings: observatory.getSettings(),
     summary: scheduler.getSummary(),
     tailscaleAvailable: observatory.isTailscaleAvailable(),
+    engine: native.getStatus(),
   };
 }
 
@@ -240,6 +241,7 @@ app.on('second-instance', () => {
 app.whenReady().then(async () => {
   const dataDir = path.join(app.getPath('userData'), 'data');
   native = new NativeBridge();
+  // start() records a failure instead of throwing, so the window still opens and can explain it.
   native.start();
 
   db = new OrbDatabase(dataDir);
@@ -286,6 +288,29 @@ app.whenReady().then(async () => {
     updateTrayFromSummary(tick.summary);
   });
 
+  // Tell the user when the probe engine stops or comes back, once per change.
+  let engineWasOk = native.getStatus().ok;
+  if (!engineWasOk) {
+    alerts.emitEvent({
+      severity: 'critical',
+      kind: 'engine_status',
+      title: 'Native probe engine unavailable',
+      detail: native.getStatus().error || 'The Win32 probe engine is not running. Pings, ARP sweeps and traces are paused.',
+    });
+  }
+  native.onStatusChange((status) => {
+    if (status.ok === engineWasOk) return;
+    engineWasOk = status.ok;
+    alerts.emitEvent({
+      severity: status.ok ? 'recovery' : 'critical',
+      kind: 'engine_status',
+      title: status.ok ? 'Native probe engine running again' : 'Native probe engine stopped',
+      detail: status.ok ? 'Pings, ARP sweeps and traces have resumed.' : status.error || 'The Win32 probe engine stopped responding.',
+      notifyWindows: !status.ok,
+    });
+    broadcast('orb:state:sync', { reason: 'engine', state: getBootstrap() });
+  });
+
   tracer = new TraceManager(native, (state) => {
     broadcast('orb:trace:update', state);
   });
@@ -330,7 +355,17 @@ app.whenReady().then(async () => {
     },
   });
 
-  await observatory.initialize();
+  try {
+    await observatory.initialize();
+  } catch (err) {
+    // Keep going: an empty observatory with a visible error beats a window that never opens.
+    alerts.emitEvent({
+      severity: 'critical',
+      kind: 'engine_status',
+      title: 'Orb started with errors',
+      detail: `Network setup failed: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  }
   scheduler.start();
 
   // Stream live NIC throughput counter updates to renderer every 2s
@@ -340,6 +375,9 @@ app.whenReady().then(async () => {
 
   mainWindow = createMainWindow();
   setupTray();
+}).catch((err) => {
+  dialog.showErrorBox('Orb could not start', err instanceof Error ? err.stack || err.message : String(err));
+  app.quit();
 });
 
 app.on('before-quit', () => {

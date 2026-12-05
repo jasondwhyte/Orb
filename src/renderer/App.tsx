@@ -123,6 +123,17 @@ const ObservatoryShell: React.FC = () => {
         onToggleHud={() => void handleToggleHud()}
       />
 
+      {!store.engine.ok && (
+        <div
+          role="alert"
+          className="px-4 py-2 text-xs border-b flex items-center gap-2"
+          style={{ backgroundColor: 'rgba(244,63,94,0.12)', borderColor: 'rgba(244,63,94,0.35)', color: '#fda4af' }}
+        >
+          <span className="font-semibold uppercase tracking-wider text-[10px]">Probe engine offline</span>
+          <span style={{ color: 'var(--orb-text-muted)' }}>{store.engine.error || 'Pings, ARP sweeps and traces are paused.'}</span>
+        </div>
+      )}
+
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <Sidebar
           activeView={store.activeView}

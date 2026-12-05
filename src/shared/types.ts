@@ -156,6 +156,8 @@ export interface HostRecord {
   notes?: string;
   tags: string[];
   deviceClass: DeviceClass;
+  /** True once the user picks a device type by hand; discovery then leaves deviceClass alone. */
+  deviceClassLocked?: boolean;
   osGuess?: string;
   status: HostStatus;
   trusted: boolean;
@@ -204,6 +206,8 @@ export type EventKind =
   | 'tls_expiring'
   | 'nic_changed'
   | 'scan_completed'
+  | 'scan_limited'
+  | 'engine_status'
   | 'snapshot_created';
 
 export interface OrbEvent {
@@ -398,7 +402,8 @@ export interface TelemetryTickPayload {
     id: string;
     status: HostStatus;
     stats: HostStats;
-    latestSample: ProbeSample;
+    /** Absent when the status changed without a new probe (e.g. the network's adapter went down). */
+    latestSample?: ProbeSample;
   }>;
   summary: GlobalSummary;
 }
@@ -431,6 +436,14 @@ export interface BootstrapState {
   settings: AppSettings;
   summary: GlobalSummary;
   tailscaleAvailable: boolean;
+  engine: EngineStatus;
+}
+
+export interface EngineStatus {
+  /** True while the native Win32 probe engine is running and answering. */
+  ok: boolean;
+  /** Why the engine is unavailable, in words a user can act on. */
+  error?: string;
 }
 
 export interface NativePingResult {

@@ -7,6 +7,7 @@ export class AlertEngine {
   private rules: AlertRule[] = [];
   private events: OrbEvent[] = [];
   private cooldowns = new Map<string, number>();
+  private activeAlerts = new Set<string>();
   private getSettings: () => AppSettings;
   private onEvent: (ev: OrbEvent, notifyWindows: boolean, notifySound: boolean) => void;
 
@@ -100,40 +101,42 @@ export class AlertEngine {
     return ev;
   }
 
+  /**
+   * Telemetry alerts are edge-triggered: a rule fires once when a host enters the alerting
+   * condition and re-arms only after the host leaves it. The per-rule cooldown remains as an
+   * extra guard against flapping hosts.
+   */
   public evaluateHostTelemetry(host: HostRecord, previousStatus: HostRecord['status']): void {
     if (host.muted) return;
     const displayName = host.alias || host.hostname || host.ip;
 
-    // Recovery event
-    if (previousStatus === 'offline' && (host.status === 'online' || host.status === 'degraded')) {
-      this.emitEvent({
-        severity: 'recovery',
-        kind: 'host_recovered',
-        networkId: host.networkId,
-        hostId: host.id,
-        hostIp: host.ip,
-        title: `${displayName} recovered`,
-        detail: `${host.ip} is reachable again (${host.stats.lastRttMs ?? '—'} ms)`,
-        notifyWindows: true,
-        notifySound: false,
-        notifyWebhook: true,
-      });
-    }
-
     for (const rule of this.rules) {
       if (!rule.enabled) continue;
       if (rule.networkId && rule.networkId !== host.networkId) continue;
-
       const key = `${rule.id}:${host.id}`;
-      const lastFired = this.cooldowns.get(key) || 0;
-      if (Date.now() - lastFired < rule.cooldownSec * 1000) continue;
 
-      if (
-        rule.condition === 'host_offline' &&
-        host.stats.consecutiveFailures >= Math.max(1, rule.threshold) &&
-        (host.stats.received > 0 || host.pinned || previousStatus === 'online' || previousStatus === 'degraded')
-      ) {
-        this.cooldowns.set(key, Date.now());
+      if (rule.condition === 'host_offline') {
+        // Only hosts that have answered at least once (or that the user pinned) can "go down";
+        // a discovered address that never replied is not an outage.
+        const met = host.stats.consecutiveFailures >= Math.max(1, rule.threshold) && (host.stats.received > 0 || host.pinned);
+        if (!met) {
+          if (host.stats.consecutiveFailures === 0 && this.activeAlerts.delete(key)) {
+            this.emitEvent({
+              severity: 'recovery',
+              kind: 'host_recovered',
+              networkId: host.networkId,
+              hostId: host.id,
+              hostIp: host.ip,
+              title: `${displayName} recovered`,
+              detail: `${host.ip} is reachable again (${host.stats.lastRttMs ?? '—'} ms)`,
+              notifyWindows: rule.notifyWindows,
+              notifySound: false,
+              notifyWebhook: rule.notifyWebhook,
+            });
+          }
+          continue;
+        }
+        if (!this.arm(key, rule)) continue;
         this.emitEvent({
           severity: rule.severity,
           kind: 'host_down',
@@ -146,35 +149,37 @@ export class AlertEngine {
           notifySound: rule.notifySound,
           notifyWebhook: rule.notifyWebhook,
         });
-      } else if (
-        rule.condition === 'latency_above' &&
-        host.stats.lastRttMs !== null &&
-        host.stats.lastRttMs >= rule.threshold &&
-        host.probe.mode !== 'http'
-      ) {
-        const recent = host.recentSamples.slice(-Math.max(1, rule.consecutiveCount));
-        if (recent.length >= rule.consecutiveCount && recent.every((s) => s.ok && (s.rttMs ?? 0) >= rule.threshold)) {
-          this.cooldowns.set(key, Date.now());
-          this.emitEvent({
-            severity: rule.severity,
-            kind: 'latency_spike',
-            networkId: host.networkId,
-            hostId: host.id,
-            hostIp: host.ip,
-            title: `High latency on ${displayName}`,
-            detail: `${host.ip} measured ${host.stats.lastRttMs} ms (threshold ${rule.threshold} ms)`,
-            notifyWindows: rule.notifyWindows,
-            notifySound: rule.notifySound,
-            notifyWebhook: rule.notifyWebhook,
-          });
+      } else if (rule.condition === 'latency_above') {
+        if (host.probe.mode === 'http') continue;
+        const count = Math.max(1, rule.consecutiveCount);
+        const recent = host.recentSamples.slice(-count);
+        const full = recent.length >= count;
+        const allHigh = full && recent.every((s) => s.ok && (s.rttMs ?? 0) >= rule.threshold);
+        const allLow = full && recent.every((s) => s.ok && s.rttMs !== null && s.rttMs < rule.threshold);
+        if (allLow) this.activeAlerts.delete(key);
+        if (!allHigh || !this.arm(key, rule)) continue;
+        this.emitEvent({
+          severity: rule.severity,
+          kind: 'latency_spike',
+          networkId: host.networkId,
+          hostId: host.id,
+          hostIp: host.ip,
+          title: `High latency on ${displayName}`,
+          detail: `${host.ip} measured ${host.stats.lastRttMs} ms (threshold ${rule.threshold} ms)`,
+          notifyWindows: rule.notifyWindows,
+          notifySound: rule.notifySound,
+          notifyWebhook: rule.notifyWebhook,
+        });
+      } else if (rule.condition === 'loss_above') {
+        // Loss means "answering, but dropping packets": judge it on a successful probe so the
+        // start of an outage (covered by the offline rule) does not also raise a loss alert.
+        const answering = host.stats.consecutiveFailures === 0;
+        const met = answering && host.stats.sent >= 6 && host.stats.received > 0 && host.stats.lossPct >= rule.threshold;
+        if (!met) {
+          if (answering && host.stats.lossPct < rule.threshold) this.activeAlerts.delete(key);
+          continue;
         }
-      } else if (
-        rule.condition === 'loss_above' &&
-        host.stats.sent >= 6 &&
-        host.stats.received > 0 &&
-        host.stats.lossPct >= rule.threshold
-      ) {
-        this.cooldowns.set(key, Date.now());
+        if (!this.arm(key, rule)) continue;
         this.emitEvent({
           severity: rule.severity,
           kind: 'packet_loss',
@@ -188,6 +193,26 @@ export class AlertEngine {
           notifyWebhook: rule.notifyWebhook,
         });
       }
+    }
+  }
+
+  /** Returns true (and records the alert as active) when the rule may fire for this key now. */
+  private arm(key: string, rule: AlertRule): boolean {
+    if (this.activeAlerts.has(key)) return false;
+    const lastFired = this.cooldowns.get(key) || 0;
+    if (Date.now() - lastFired < rule.cooldownSec * 1000) return false;
+    this.activeAlerts.add(key);
+    this.cooldowns.set(key, Date.now());
+    return true;
+  }
+
+  /** Forget alert state for a host that was deleted. */
+  public forgetHost(hostId: string): void {
+    for (const key of Array.from(this.activeAlerts)) {
+      if (key.endsWith(`:${hostId}`)) this.activeAlerts.delete(key);
+    }
+    for (const key of Array.from(this.cooldowns.keys())) {
+      if (key.endsWith(`:${hostId}`)) this.cooldowns.delete(key);
     }
   }
 
