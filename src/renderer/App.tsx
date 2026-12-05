@@ -222,6 +222,7 @@ const ObservatoryShell: React.FC = () => {
               store.setActiveView('matrix');
             }}
             isCompared={store.compareHostIds.includes(selectedHost.id)}
+            defaultSlowMs={store.settings?.degradedRttMs}
           />
         )}
       </div>

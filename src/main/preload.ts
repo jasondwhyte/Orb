@@ -7,6 +7,7 @@ import type {
   DnsBenchmarkEntry,
   ExportRequest,
   HostRecord,
+  HostPatch,
   HourlyRollup,
   HttpTimingResult,
   NativePingResult,
@@ -59,7 +60,7 @@ export interface OrbApi {
     pinned?: boolean;
     trusted?: boolean;
   }) => Promise<HostRecord>;
-  updateHost: (id: string, patch: Partial<HostRecord>) => Promise<HostRecord | null>;
+  updateHost: (id: string, patch: HostPatch) => Promise<HostRecord | null>;
   deleteHost: (id: string) => Promise<boolean>;
   deepScanHost: (hostId: string, customPorts?: number[]) => Promise<HostRecord | null>;
   pingHostNow: (hostId: string) => Promise<void>;

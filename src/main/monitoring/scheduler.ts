@@ -312,7 +312,7 @@ export class MonitorScheduler {
     } else if (
       !sample.ok ||
       host.stats.lossPct >= settings.degradedLossPct ||
-      (sample.rttMs !== null && sample.rttMs >= settings.degradedRttMs)
+      (sample.rttMs !== null && sample.rttMs >= (host.latencyThresholdMs ?? settings.degradedRttMs))
     ) {
       host.status = 'degraded';
     } else {

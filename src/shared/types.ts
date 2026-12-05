@@ -124,6 +124,12 @@ export interface ProbeSample {
   httpStatus?: number;
 }
 
+/** What the UI may send to change a host. null clears mutedUntil / latencyThresholdMs. */
+export type HostPatch = Partial<Omit<HostRecord, 'mutedUntil' | 'latencyThresholdMs'>> & {
+  mutedUntil?: number | null;
+  latencyThresholdMs?: number | null;
+};
+
 /** One hour of probe results for a host. */
 export interface HourlyRollup {
   /** Start of the hour, epoch ms (UTC). */
@@ -179,6 +185,10 @@ export interface HostRecord {
   trusted: boolean;
   pinned: boolean;
   muted: boolean;
+  /** Alerts for this host are snoozed until this time (epoch ms). */
+  mutedUntil?: number;
+  /** "Slow" for this host: overrides the global degraded latency and the latency alert threshold. */
+  latencyThresholdMs?: number;
   monitoringEnabled: boolean;
   discoveredBy: string[]; // 'icmp' | 'arp' | 'mdns' | 'ssdp' | 'netbios' | 'tailscale' | 'manual'
   mdnsServices?: string[];
@@ -412,6 +422,17 @@ export interface AppSettings {
   webhookFormat: 'generic' | 'discord' | 'slack' | 'teams';
   discoveryDefaults: DiscoveryOptions;
   autoDiscoverOnStartup: boolean;
+  quietHours: QuietHours;
+}
+
+/** Local-time window in which desktop toasts and sounds are held back. Events are still logged; webhooks still fire. */
+export interface QuietHours {
+  enabled: boolean;
+  /** "HH:MM", 24-hour local time. */
+  start: string;
+  end: string;
+  /** Let critical alerts (e.g. a host going down) through anyway. */
+  allowCritical: boolean;
 }
 
 export interface TelemetryTickPayload {

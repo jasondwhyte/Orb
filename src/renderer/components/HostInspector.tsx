@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { DeviceClass, HostRecord, HourlyRollup, NetworkAdapterInfo, NetworkGroup, ProbeMode, ProbeSample } from '@shared/types';
 import { formatUptime, summarizeRollups } from '@shared/rollups';
+import { isHostSilenced } from '@shared/alerting';
 import { deviceClassLabel, formatRelativeTime, formatRtt, statusColor } from '../utils/format';
 import { DeviceIcon } from './DeviceIcon';
 
@@ -35,6 +36,22 @@ interface HostInspectorProps {
   onTrace: (ip: string, sourceIp?: string) => void;
   onCompareToggle: (hostId: string) => void;
   isCompared: boolean;
+  /** Global "degraded above" latency, shown as the default for this host's threshold. */
+  defaultSlowMs?: number;
+}
+
+const SNOOZE_OPTIONS: Array<{ label: string; ms: number }> = [
+  { label: '1 hour', ms: 3600_000 },
+  { label: '8 hours', ms: 8 * 3600_000 },
+  { label: '24 hours', ms: 24 * 3600_000 },
+  { label: '7 days', ms: 7 * 24 * 3600_000 },
+];
+
+function formatSnoozeEnd(t: number): string {
+  const d = new Date(t);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return sameDay ? time : `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;
 }
 
 const DEVICE_CLASSES: DeviceClass[] = [
@@ -49,7 +66,9 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
   onTrace,
   onCompareToggle,
   isCompared,
+  defaultSlowMs,
 }) => {
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [alias, setAlias] = useState('');
   const [notes, setNotes] = useState('');
   const [tagsInput, setTagsInput] = useState('');
@@ -268,6 +287,15 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
               >
                 {host.status}
               </span>
+              {isHostSilenced(host) && (
+                <span
+                  className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold flex items-center gap-1 bg-amber-500/15 text-amber-300"
+                  title="No alerts or notifications for this host"
+                >
+                  <BellOff className="w-3 h-3" />
+                  {host.muted ? 'Muted' : `Snoozed until ${formatSnoozeEnd(host.mutedUntil!)}`}
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-2 mt-0.5 text-xs font-mono-tabular" style={{ color: 'var(--orb-text-muted)' }}>
               <span>{host.ip}</span>
@@ -344,18 +372,66 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
           >
             <ShieldCheck className="w-3.5 h-3.5" />
           </button>
-          <button
-            onClick={() => void window.orb.updateHost(host.id, { muted: !host.muted })}
-            className="px-2 py-1.5 rounded-lg border text-[11px] flex items-center gap-1 cursor-pointer"
-            style={{
-              backgroundColor: host.muted ? 'rgba(245,158,11,0.16)' : 'var(--orb-surface)',
-              borderColor: host.muted ? 'rgba(245,158,11,0.45)' : 'var(--orb-border)',
-              color: host.muted ? '#f59e0b' : 'var(--orb-text-muted)',
-            }}
-            title={host.muted ? 'Alerts muted' : 'Mute alerts for this host'}
-          >
-            <BellOff className="w-3.5 h-3.5" />
-          </button>
+          <div className="relative">
+            <button
+              onClick={() => setSnoozeOpen((o) => !o)}
+              aria-haspopup="menu"
+              aria-expanded={snoozeOpen}
+              className="px-2 py-1.5 rounded-lg border text-[11px] flex items-center gap-1 cursor-pointer"
+              style={{
+                backgroundColor: isHostSilenced(host) ? 'rgba(245,158,11,0.16)' : 'var(--orb-surface)',
+                borderColor: isHostSilenced(host) ? 'rgba(245,158,11,0.45)' : 'var(--orb-border)',
+                color: isHostSilenced(host) ? '#f59e0b' : 'var(--orb-text-muted)',
+              }}
+              title={isHostSilenced(host) ? 'Alerts silenced for this host' : 'Snooze or mute alerts for this host'}
+            >
+              <BellOff className="w-3.5 h-3.5" />
+            </button>
+            {snoozeOpen && (
+              <div
+                role="menu"
+                className="absolute z-20 mt-1 left-0 w-44 rounded-lg border shadow-xl py-1 text-[11px]"
+                style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border-strong)' }}
+                onMouseLeave={() => setSnoozeOpen(false)}
+              >
+                {isHostSilenced(host) && (
+                  <button
+                    role="menuitem"
+                    className="w-full text-left px-3 py-1.5 hover:bg-slate-500/15 cursor-pointer text-emerald-400"
+                    onClick={() => {
+                      void window.orb.updateHost(host.id, { muted: false, mutedUntil: null });
+                      setSnoozeOpen(false);
+                    }}
+                  >
+                    Turn alerts back on
+                  </button>
+                )}
+                {SNOOZE_OPTIONS.map((o) => (
+                  <button
+                    key={o.label}
+                    role="menuitem"
+                    className="w-full text-left px-3 py-1.5 hover:bg-slate-500/15 cursor-pointer"
+                    onClick={() => {
+                      void window.orb.updateHost(host.id, { muted: false, mutedUntil: Date.now() + o.ms });
+                      setSnoozeOpen(false);
+                    }}
+                  >
+                    Snooze {o.label}
+                  </button>
+                ))}
+                <button
+                  role="menuitem"
+                  className="w-full text-left px-3 py-1.5 hover:bg-slate-500/15 cursor-pointer text-amber-300"
+                  onClick={() => {
+                    void window.orb.updateHost(host.id, { muted: true, mutedUntil: null });
+                    setSnoozeOpen(false);
+                  }}
+                >
+                  Mute until I turn it back on
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Live Telemetry Waveform */}
@@ -674,6 +750,29 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
                     step={250}
                     defaultValue={host.probe.intervalMs}
                     onBlur={(e) => void window.orb.updateHost(host.id, { probe: { ...host.probe, intervalMs: Math.max(250, Number(e.target.value) || 3000) } })}
+                    className="w-full h-8 px-2 rounded border text-xs font-mono-tabular"
+                    style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label
+                    className="block text-[10px] uppercase mb-1"
+                    style={{ color: 'var(--orb-text-dim)' }}
+                    title="Above this latency the host shows as degraded and the latency alert can fire. Empty uses the global setting."
+                  >
+                    Slow above (ms){defaultSlowMs ? ` · default ${defaultSlowMs}` : ''}
+                  </label>
+                  <input
+                    key={`slow-${host.id}-${host.latencyThresholdMs ?? ''}`}
+                    type="number"
+                    min={1}
+                    max={60000}
+                    placeholder={defaultSlowMs ? String(defaultSlowMs) : 'Global default'}
+                    defaultValue={host.latencyThresholdMs ?? ''}
+                    onBlur={(e) => {
+                      const v = e.target.value.trim();
+                      void window.orb.updateHost(host.id, { latencyThresholdMs: v === '' ? null : Math.max(1, Math.round(Number(v))) });
+                    }}
                     className="w-full h-8 px-2 rounded border text-xs font-mono-tabular"
                     style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
                   />

@@ -90,6 +90,19 @@ describe('MonitorScheduler + alert rules (fake engine, fake clock)', () => {
     expect(h.eventsOfKind('host_down')).toHaveLength(0);
   });
 
+  it("judges 'degraded' by the host's own latency threshold when it has one", async () => {
+    const id = addMonitoredHost('192.168.1.40');
+    h.native.alive.add('192.168.1.40');
+    h.native.rttMs.set('192.168.1.40', 150); // above the global 80 ms
+    h.observatory.updateHost(id, { latencyThresholdMs: 250 });
+    h.scheduler.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.observatory.getHost(id)!.status).toBe('online');
+    h.native.rttMs.set('192.168.1.40', 260);
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(h.observatory.getHost(id)!.status).toBe('degraded');
+  });
+
   it('monitors an IPv6 target like any other', async () => {
     const net = h.observatory.addNetwork({ name: 'Internet v6', kind: 'wan', cidr: 'Internet' });
     const { host } = h.observatory.upsertHost(net.id, '2606:4700:4700::1111', { discoveredBy: ['manual'] });

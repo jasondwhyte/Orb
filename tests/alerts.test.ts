@@ -92,4 +92,74 @@ describe('AlertEngine telemetry rules', () => {
     expect(h.eventsOfKind('host_down')).toHaveLength(1);
     expect(h.eventsOfKind('host_recovered')).toHaveLength(1);
   });
+
+  describe('quiet hours, snooze and per-host thresholds', () => {
+    const goDown = (host: HostRecord) => {
+      host.status = 'offline';
+      host.stats.consecutiveFailures = 5;
+      tick();
+      h.alerts.evaluateHostTelemetry(host, 'online');
+    };
+    const comeBack = (host: HostRecord) => {
+      host.status = 'online';
+      host.stats.consecutiveFailures = 0;
+      tick();
+      h.alerts.evaluateHostTelemetry(host, 'offline');
+    };
+
+    it('logs alerts during quiet hours but holds back toasts and sounds', () => {
+      // 12:00 UTC is inside 00:00-23:59 local whatever the test machine's zone.
+      h.observatory.updateSettings({ soundEnabled: true, quietHours: { enabled: true, start: '00:00', end: '23:59', allowCritical: false } });
+      goDown(makeHost());
+      const [down] = h.fired;
+      expect(down.event.kind).toBe('host_down');
+      expect(down.toast).toBe(false);
+      expect(down.sound).toBe(false);
+    });
+
+    it('lets critical alerts through quiet hours when asked', () => {
+      h.observatory.updateSettings({ soundEnabled: true, quietHours: { enabled: true, start: '00:00', end: '23:59', allowCritical: true } });
+      goDown(makeHost()); // default offline rule is critical
+      expect(h.fired[0].event.severity).toBe('critical');
+      expect(h.fired[0].toast).toBe(true);
+    });
+
+    it('says nothing while snoozed, then alerts if the host is still down when the snooze ends', () => {
+      const host = makeHost({ mutedUntil: Date.now() + 60_000 });
+      goDown(host);
+      goDown(host);
+      expect(h.fired).toHaveLength(0);
+      vi.setSystemTime(Date.now() + 60_000);
+      goDown(host);
+      expect(h.eventsOfKind('host_down')).toHaveLength(1);
+    });
+
+    it('does not announce a late recovery for an outage that ended during the snooze', () => {
+      const host = makeHost();
+      goDown(host);
+      expect(h.eventsOfKind('host_down')).toHaveLength(1);
+      host.mutedUntil = Date.now() + 60_000;
+      comeBack(host);
+      vi.setSystemTime(Date.now() + 120_000);
+      comeBack(host);
+      expect(h.eventsOfKind('host_recovered')).toHaveLength(0);
+    });
+
+    it("uses the host's own latency threshold instead of the rule's", () => {
+      const host = makeHost({ latencyThresholdMs: 400 });
+      const feed = (rtt: number, n: number) => {
+        for (let i = 0; i < n; i++) {
+          host.recentSamples.push(sample(rtt));
+          host.stats.lastRttMs = rtt;
+          tick();
+          h.alerts.evaluateHostTelemetry(host, 'online');
+        }
+      };
+      feed(300, 10); // above the rule's 120 ms, below this host's 400 ms
+      expect(h.eventsOfKind('latency_spike')).toHaveLength(0);
+      feed(450, 3);
+      const [spike] = h.eventsOfKind('latency_spike');
+      expect(spike.detail).toContain('threshold 400 ms, set on this host');
+    });
+  });
 });

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { AlertRule, AppSettings, EventKind, EventSeverity, HostRecord, OrbEvent } from '../../shared/types';
+import { isHostSilenced, isQuietTime } from '../../shared/alerting';
 import type { OrbDatabase } from '../storage/database';
 
 export class AlertEngine {
@@ -90,8 +91,10 @@ export class AlertEngine {
     this.db.saveEvent(ev);
 
     const settings = this.getSettings();
-    const shouldWinNotify = Boolean(params.notifyWindows && settings.windowsNotifications);
-    const shouldSound = Boolean(params.notifySound && settings.soundEnabled);
+    // Quiet hours hold back desktop toasts and sounds; the event is still logged and webhooks still go out.
+    const quiet = isQuietTime(settings.quietHours) && !(settings.quietHours.allowCritical && params.severity === 'critical');
+    const shouldWinNotify = Boolean(params.notifyWindows && settings.windowsNotifications && !quiet);
+    const shouldSound = Boolean(params.notifySound && settings.soundEnabled && !quiet);
     this.onEvent(ev, shouldWinNotify, shouldSound);
 
     if (params.notifyWebhook && settings.webhookUrl) {
@@ -107,7 +110,9 @@ export class AlertEngine {
    * extra guard against flapping hosts.
    */
   public evaluateHostTelemetry(host: HostRecord, previousStatus: HostRecord['status']): void {
-    if (host.muted) return;
+    // A muted or snoozed host raises nothing, but recoveries still clear its alert state silently, so an
+    // incident that ended during the snooze doesn't produce a late "recovered" event.
+    const silenced = isHostSilenced(host);
     const displayName = host.alias || host.hostname || host.ip;
 
     for (const rule of this.rules) {
@@ -120,7 +125,7 @@ export class AlertEngine {
         // a discovered address that never replied is not an outage.
         const met = host.stats.consecutiveFailures >= Math.max(1, rule.threshold) && (host.stats.received > 0 || host.pinned);
         if (!met) {
-          if (host.stats.consecutiveFailures === 0 && this.activeAlerts.delete(key)) {
+          if (host.stats.consecutiveFailures === 0 && this.activeAlerts.delete(key) && !silenced) {
             this.emitEvent({
               severity: 'recovery',
               kind: 'host_recovered',
@@ -136,7 +141,7 @@ export class AlertEngine {
           }
           continue;
         }
-        if (!this.arm(key, rule)) continue;
+        if (silenced || !this.arm(key, rule)) continue;
         this.emitEvent({
           severity: rule.severity,
           kind: 'host_down',
@@ -151,13 +156,14 @@ export class AlertEngine {
         });
       } else if (rule.condition === 'latency_above') {
         if (host.probe.mode === 'http') continue;
+        const threshold = host.latencyThresholdMs ?? rule.threshold;
         const count = Math.max(1, rule.consecutiveCount);
         const recent = host.recentSamples.slice(-count);
         const full = recent.length >= count;
-        const allHigh = full && recent.every((s) => s.ok && (s.rttMs ?? 0) >= rule.threshold);
-        const allLow = full && recent.every((s) => s.ok && s.rttMs !== null && s.rttMs < rule.threshold);
+        const allHigh = full && recent.every((s) => s.ok && (s.rttMs ?? 0) >= threshold);
+        const allLow = full && recent.every((s) => s.ok && s.rttMs !== null && s.rttMs < threshold);
         if (allLow) this.activeAlerts.delete(key);
-        if (!allHigh || !this.arm(key, rule)) continue;
+        if (!allHigh || silenced || !this.arm(key, rule)) continue;
         this.emitEvent({
           severity: rule.severity,
           kind: 'latency_spike',
@@ -165,7 +171,7 @@ export class AlertEngine {
           hostId: host.id,
           hostIp: host.ip,
           title: `High latency on ${displayName}`,
-          detail: `${host.ip} measured ${host.stats.lastRttMs} ms (threshold ${rule.threshold} ms)`,
+          detail: `${host.ip} measured ${host.stats.lastRttMs} ms (threshold ${threshold} ms${host.latencyThresholdMs !== undefined ? ', set on this host' : ''})`,
           notifyWindows: rule.notifyWindows,
           notifySound: rule.notifySound,
           notifyWebhook: rule.notifyWebhook,
@@ -179,7 +185,7 @@ export class AlertEngine {
           if (answering && host.stats.lossPct < rule.threshold) this.activeAlerts.delete(key);
           continue;
         }
-        if (!this.arm(key, rule)) continue;
+        if (silenced || !this.arm(key, rule)) continue;
         this.emitEvent({
           severity: rule.severity,
           kind: 'packet_loss',
@@ -222,7 +228,7 @@ export class AlertEngine {
     detail: string,
     tlsDays?: number,
   ): void {
-    if (host.muted) return;
+    if (isHostSilenced(host)) return;
     const displayName = host.alias || host.hostname || host.ip;
     const matchingRules = this.rules.filter(
       (r) => r.enabled && r.condition === type && (!r.networkId || r.networkId === host.networkId),

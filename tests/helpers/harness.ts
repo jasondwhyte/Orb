@@ -147,7 +147,7 @@ export interface Harness {
   observatory: ObservatoryManager;
   scheduler: MonitorScheduler;
   /** Every event the alert engine emitted, with whether it asked for a Windows toast. */
-  fired: Array<{ event: OrbEvent; toast: boolean }>;
+  fired: Array<{ event: OrbEvent; toast: boolean; sound: boolean }>;
   eventsOfKind: (kind: OrbEvent['kind']) => OrbEvent[];
   close: () => void;
 }
@@ -162,7 +162,7 @@ export function createHarness(): Harness {
   const alerts = new AlertEngine(
     db,
     () => observatory.getSettings(),
-    (event, toast) => fired.push({ event, toast }),
+    (event, toast, sound) => fired.push({ event, toast, sound }),
   );
   const bridge = native as unknown as NativeBridge;
   observatory = new ObservatoryManager(bridge, db, alerts, () => {}, () => {});

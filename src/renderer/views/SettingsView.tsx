@@ -12,6 +12,7 @@ import {
 import type { AppSettings, ThemeId } from '@shared/types';
 import { formatBytes } from '../utils/format';
 import { playTelemetryCue } from '../utils/audio';
+import { isQuietTime } from '@shared/alerting';
 
 interface SettingsViewProps {
   settings: AppSettings | null;
@@ -270,6 +271,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
               Test
             </button>
           </div>
+        </div>
+
+        {/* Quiet hours */}
+        <div className="pt-3 border-t space-y-2 text-xs" style={{ borderColor: 'var(--orb-border)' }}>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.quietHours.enabled}
+                onChange={(e) => patch({ quietHours: { ...settings.quietHours, enabled: e.target.checked } })}
+                className="accent-emerald-400"
+              />
+              <span>Quiet hours</span>
+            </label>
+            <span style={{ color: 'var(--orb-text-muted)' }}>from</span>
+            <input
+              type="time"
+              aria-label="Quiet hours start"
+              value={settings.quietHours.start}
+              onChange={(e) => e.target.value && patch({ quietHours: { ...settings.quietHours, start: e.target.value } })}
+              className="h-8 px-2 rounded-lg border font-mono-tabular"
+              style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+            />
+            <span style={{ color: 'var(--orb-text-muted)' }}>to</span>
+            <input
+              type="time"
+              aria-label="Quiet hours end"
+              value={settings.quietHours.end}
+              onChange={(e) => e.target.value && patch({ quietHours: { ...settings.quietHours, end: e.target.value } })}
+              className="h-8 px-2 rounded-lg border font-mono-tabular"
+              style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+            />
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.quietHours.allowCritical}
+                onChange={(e) => patch({ quietHours: { ...settings.quietHours, allowCritical: e.target.checked } })}
+                className="accent-emerald-400"
+              />
+              <span>Still notify for critical alerts</span>
+            </label>
+            {isQuietTime(settings.quietHours) && (
+              <span className="px-1.5 py-0.5 rounded text-[10.5px] bg-indigo-500/15 text-indigo-300">Quiet now</span>
+            )}
+          </div>
+          <p className="text-[11px]" style={{ color: 'var(--orb-text-dim)' }}>
+            Holds back Windows toasts and sounds in this window (this PC&apos;s time). Alerts still appear in Events, and webhooks still fire.
+          </p>
         </div>
       </section>
 

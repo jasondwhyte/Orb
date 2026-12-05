@@ -2,7 +2,7 @@
  * Input validation for everything the renderer sends to the main process.
  * Each function returns a cleaned copy or throws an Error whose message is safe to show to the user.
  */
-import type { AlertRule, AppSettings, DeviceClass, HostRecord, NetworkGroup, NetworkKind, ProbeConfig, ProbeMode } from './types';
+import type { AlertRule, AppSettings, DeviceClass, HostRecord, NetworkGroup, NetworkKind, ProbeConfig, ProbeMode, QuietHours } from './types';
 import { isValidIpv4, isValidIpv6, parseCidr } from './cidr';
 
 export const MAX_NAME_LENGTH = 80;
@@ -238,6 +238,19 @@ export function validateHostPatch(patch: unknown): Partial<HostRecord> {
     if (key in raw) out[key] = Boolean(raw[key]);
   }
   if ('probe' in raw) out.probe = validateProbePatch(raw.probe) as ProbeConfig;
+  // null clears these two.
+  if ('mutedUntil' in raw) {
+    out.mutedUntil =
+      raw.mutedUntil === null || raw.mutedUntil === undefined
+        ? undefined
+        : numberInRange(raw.mutedUntil, 'Snooze end', 0, Date.now() + MAX_SNOOZE_MS);
+  }
+  if ('latencyThresholdMs' in raw) {
+    out.latencyThresholdMs =
+      raw.latencyThresholdMs === null || raw.latencyThresholdMs === undefined || raw.latencyThresholdMs === ''
+        ? undefined
+        : intInRange(raw.latencyThresholdMs, 'Slow above (ms)', 1, 60_000);
+  }
   return out;
 }
 
@@ -253,11 +266,25 @@ export function validateSettingsPatch(patch: unknown): Partial<AppSettings> {
   if (raw.degradedLossPct !== undefined) raw.degradedLossPct = numberInRange(raw.degradedLossPct, 'Degraded loss (%)', 0, 100);
   if (raw.offlineAfterFailures !== undefined) raw.offlineAfterFailures = intInRange(raw.offlineAfterFailures, 'Offline after failures', 1, 100);
   if (raw.historyRetentionHours !== undefined) raw.historyRetentionHours = numberInRange(raw.historyRetentionHours, 'History retention (hours)', 1, 24 * 365);
+  if (raw.quietHours !== undefined) raw.quietHours = validateQuietHours(raw.quietHours);
   if (raw.rollupRetentionDays !== undefined) raw.rollupRetentionDays = intInRange(raw.rollupRetentionDays, 'Summary retention (days)', 7, 730);
   if (raw.soundVolume !== undefined) raw.soundVolume = numberInRange(raw.soundVolume, 'Sound volume', 0, 1);
   if (raw.webhookFormat !== undefined && !['generic', 'discord', 'slack', 'teams'].includes(raw.webhookFormat)) fail('Webhook format is not supported');
   return raw;
 }
+
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export function validateQuietHours(value: unknown): QuietHours {
+  if (!value || typeof value !== 'object') fail('Quiet hours are missing');
+  const q = value as Record<string, unknown>;
+  if (typeof q.start !== 'string' || !HHMM_RE.test(q.start)) fail('Quiet hours start must be a time like 22:00');
+  if (typeof q.end !== 'string' || !HHMM_RE.test(q.end)) fail('Quiet hours end must be a time like 07:00');
+  return { enabled: Boolean(q.enabled), start: q.start, end: q.end, allowCritical: Boolean(q.allowCritical) };
+}
+
+/** Longest snooze the UI offers is "until I unmute" (muted); timed snoozes are capped at 30 days. */
+export const MAX_SNOOZE_MS = 30 * 24 * 3600 * 1000;
 
 export function validateAlertRule(rule: unknown): AlertRule {
   if (!rule || typeof rule !== 'object') fail('Alert rule is missing');

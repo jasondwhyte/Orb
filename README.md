@@ -71,6 +71,13 @@ Orb only sends active traffic (ICMP/ARP sweeps, port scans) when you ask it to:
 
 Upgrading from 0.1.0 turns off the old defaults (10-minute sweeps on adapter networks, discovery at startup) once; intervals you changed yourself are kept.
 
+### Alerts
+
+- Each alert fires once when a problem starts and once when it clears.
+- **Quiet hours** (Engine Options) hold back Windows toasts and sounds in a nightly window. Alerts still appear in Events, and webhooks still fire. Tick **Still notify for critical alerts** to let outages through.
+- The bell in a device's inspector snoozes its alerts for 1 hour to 7 days, or mutes them until you turn them back on. If the device is still down when the snooze ends, you get the alert then.
+- **Slow above (ms)** in a device's probe settings replaces the global "degraded" latency and the latency alert threshold for that device, e.g. 250 ms for a server overseas.
+
 ### History
 
 - Every probe result is kept for 24 hours by default (**Engine Options → Every probe**). The 1H, 6H and 24H charts use these.

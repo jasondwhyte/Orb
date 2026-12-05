@@ -122,3 +122,37 @@ describe('diagnostic input validation', () => {
     expect(() => v.validateDnsBenchmark('example.com', 'ANY')).toThrow('Record type');
   });
 });
+
+describe('alert preference validation', () => {
+  it('validates quiet hours and host snooze/threshold patches', async () => {
+    const v = await import('../src/shared/validation');
+    expect(v.validateSettingsPatch({ quietHours: { enabled: 1, start: '22:00', end: '07:30', allowCritical: 0 } })).toEqual({
+      quietHours: { enabled: true, start: '22:00', end: '07:30', allowCritical: false },
+    });
+    expect(() => v.validateSettingsPatch({ quietHours: { enabled: true, start: '25:00', end: '07:00' } })).toThrow('start');
+    expect(() => v.validateSettingsPatch({ rollupRetentionDays: 3 })).toThrow('Summary retention');
+
+    expect(v.validateHostPatch({ mutedUntil: null, latencyThresholdMs: '' })).toEqual({ mutedUntil: undefined, latencyThresholdMs: undefined });
+    expect('mutedUntil' in v.validateHostPatch({ mutedUntil: null })).toBe(true); // key kept so the value is cleared
+    expect(v.validateHostPatch({ latencyThresholdMs: 250 })).toEqual({ latencyThresholdMs: 250 });
+    expect(() => v.validateHostPatch({ mutedUntil: Date.now() + 365 * 24 * 3600 * 1000 })).toThrow('Snooze end');
+    expect(() => v.validateHostPatch({ latencyThresholdMs: 0 })).toThrow('Slow above');
+  });
+});
+
+describe('quiet hours window', () => {
+  it('handles windows that wrap past midnight', async () => {
+    const { isQuietTime } = await import('../src/shared/alerting');
+    const at = (hh: number, mm = 0) => new Date(2026, 11, 1, hh, mm);
+    const night = { enabled: true, start: '22:00', end: '07:00', allowCritical: false };
+    expect(isQuietTime(night, at(23))).toBe(true);
+    expect(isQuietTime(night, at(3))).toBe(true);
+    expect(isQuietTime(night, at(7))).toBe(false);
+    expect(isQuietTime(night, at(12))).toBe(false);
+    const lunch = { ...night, start: '12:00', end: '13:00' };
+    expect(isQuietTime(lunch, at(12, 30))).toBe(true);
+    expect(isQuietTime(lunch, at(13))).toBe(false);
+    expect(isQuietTime({ ...night, enabled: false }, at(23))).toBe(false);
+    expect(isQuietTime({ ...night, end: '22:00' }, at(23))).toBe(false);
+  });
+});

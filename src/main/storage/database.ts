@@ -25,6 +25,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   offlineAfterFailures: 3,
   historyRetentionHours: 24,
   rollupRetentionDays: 90,
+  quietHours: { enabled: false, start: '22:00', end: '07:00', allowCritical: false },
   minimizeToTray: true,
   windowsNotifications: true,
   soundEnabled: false,
@@ -337,6 +338,7 @@ export class OrbDatabase {
               ...DEFAULT_SETTINGS.discoveryDefaults,
               ...(parsed.discoveryDefaults || {}),
             },
+            quietHours: { ...DEFAULT_SETTINGS.quietHours, ...(parsed.quietHours || {}) },
           };
         } catch {
           // fallback
@@ -354,6 +356,7 @@ export class OrbDatabase {
             ...DEFAULT_SETTINGS.discoveryDefaults,
             ...(fb.settings.discoveryDefaults || {}),
           },
+          quietHours: { ...DEFAULT_SETTINGS.quietHours, ...(fb.settings.quietHours || {}) },
         }
       : structuredClone(DEFAULT_SETTINGS);
   }
