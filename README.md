@@ -109,6 +109,10 @@ pnpm run install:local
 
 This builds `release\Orb Setup 0.1.0.exe` and installs **Orb** per-user into `%LOCALAPPDATA%\Programs\Orb\` with Start Menu & Desktop shortcuts and Windows Installed Apps uninstaller registration.
 
+### Microsoft Store
+
+Orb can ship through the Microsoft Store, which signs the package for free and keeps Store installs updated. `pnpm run package:store` builds the `.appx` on Windows, and the **Store package** workflow builds the real upload once the Partner Center identity is saved as repository variables. [docs/STORE.md](docs/STORE.md) walks through the setup and each release.
+
 ---
 
 ## Keyboard Shortcuts

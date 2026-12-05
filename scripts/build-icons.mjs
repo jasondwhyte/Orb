@@ -173,4 +173,34 @@ fs.writeFileSync(path.join(outDir, 'tray-ok.png'), encodePng(32, 32, renderOrbRg
 fs.writeFileSync(path.join(outDir, 'tray-warn.png'), encodePng(32, 32, renderOrbRgba(32, [245, 158, 11], [251, 191, 36])));
 fs.writeFileSync(path.join(outDir, 'tray-crit.png'), encodePng(32, 32, renderOrbRgba(32, [244, 63, 94], [251, 113, 133])));
 
-console.log('[Orb] Generated Windows .ico and tray status PNGs in dist/assets');
+// Microsoft Store (MSIX/AppX) tile images. electron-builder reads them from <buildResources>/appx,
+// which package.json points at dist/build. Tiles sit on the manifest's dark backgroundColor, so the
+// orb is drawn on a transparent canvas with the padding Windows expects for each tile.
+function renderTile(width, height, orbFraction) {
+  const orbSize = Math.round(Math.min(width, height) * orbFraction);
+  const orb = renderOrbRgba(orbSize);
+  const out = Buffer.alloc(width * height * 4);
+  const ox = Math.floor((width - orbSize) / 2);
+  const oy = Math.floor((height - orbSize) / 2);
+  for (let y = 0; y < orbSize; y++) {
+    orb.copy(out, ((oy + y) * width + ox) * 4, y * orbSize * 4, (y + 1) * orbSize * 4);
+  }
+  return encodePng(width, height, out);
+}
+
+const appxDir = path.resolve(process.cwd(), 'dist', 'build', 'appx');
+fs.mkdirSync(appxDir, { recursive: true });
+const tiles = [
+  { name: 'StoreLogo', w: 50, h: 50, orb: 1 },
+  { name: 'Square44x44Logo', w: 44, h: 44, orb: 0.86 },
+  { name: 'Square150x150Logo', w: 150, h: 150, orb: 0.62 },
+  { name: 'Wide310x150Logo', w: 310, h: 150, orb: 0.62 },
+];
+for (const t of tiles) {
+  for (const scale of [100, 200]) {
+    const f = scale / 100;
+    fs.writeFileSync(path.join(appxDir, `${t.name}.scale-${scale}.png`), renderTile(t.w * f, t.h * f, t.orb));
+  }
+}
+
+console.log('[Orb] Generated Windows .ico, tray status PNGs and Store tiles in dist/assets and dist/build/appx');

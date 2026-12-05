@@ -23,6 +23,7 @@
     "test:ui": "pnpm run build:renderer && playwright test",
     "package:dir": "pnpm run build && electron-builder --win --dir",
     "package:nsis": "pnpm run build && electron-builder --win nsis",
+    "package:store": "pnpm run build && electron-builder --win appx --publish never",
     "install:local": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1"
   },
   "devDependencies": {
@@ -69,7 +70,8 @@
       "onlyLoadAppFromAsar": true
     },
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "dist/build"
     },
     "files": [
       "dist/main/**/*",
@@ -95,6 +97,17 @@
       ],
       "icon": "dist/assets/orb.ico",
       "signAndEditExecutable": false
+    },
+    "appx": {
+      "identityName": "AnalogProblems.Orb",
+      "applicationId": "Orb",
+      "displayName": "Orb",
+      "publisherDisplayName": "analogproblems",
+      "backgroundColor": "#090d16",
+      "languages": [
+        "en-US"
+      ],
+      "artifactName": "${productName}-${version}-store.${ext}"
     },
     "nsis": {
       "oneClick": false,

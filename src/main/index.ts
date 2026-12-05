@@ -19,7 +19,9 @@ if (!gotLock) {
   app.quit();
 }
 
-app.setAppUserModelId('com.analogproblems.orb');
+// A Microsoft Store (MSIX) install already has an app ID from its package; overriding it there
+// detaches the process from that identity, which can break toasts and taskbar grouping.
+if (!process.windowsStore) app.setAppUserModelId('com.analogproblems.orb');
 
 let mainWindow: BrowserWindow | null = null;
 let hudWindow: BrowserWindow | null = null;
