@@ -90,6 +90,22 @@ describe('MonitorScheduler + alert rules (fake engine, fake clock)', () => {
     expect(h.eventsOfKind('host_down')).toHaveLength(0);
   });
 
+  it('keeps probing a device at its new address after DHCP moves it', async () => {
+    const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.1.0/24' });
+    const { host } = h.observatory.upsertHost(net.id, '192.168.1.60', { mac: 'AA:BB:CC:00:00:60', discoveredBy: ['arp'] });
+    h.native.alive.add('192.168.1.60');
+    h.scheduler.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    h.native.alive.clear();
+    h.native.alive.add('192.168.1.61');
+    h.native.arpTable = [{ ip: '192.168.1.61', mac: 'AA:BB:CC:00:00:60' }];
+    await h.observatory.reconcileFromArpCache();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.observatory.getHost(host.id)).toMatchObject({ ip: '192.168.1.61', status: 'online' });
+    expect(h.eventsOfKind('host_down')).toHaveLength(0);
+  });
+
   it('parks hosts instead of alerting when their network adapter goes down', async () => {
     h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24' })];
     await h.observatory.initialize(); // creates the adapter-bound network and polls adapters every 2s

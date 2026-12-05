@@ -150,6 +150,10 @@ export interface HostRecord {
   ipv6?: string;
   mac?: string;
   previousMacs?: string[];
+  /** Addresses this device used before (DHCP changes), newest last. */
+  previousIps?: string[];
+  /** Another device now uses this record's IP; it is not probed until its MAC shows up again. */
+  stale?: boolean;
   vendor?: string;
   hostname?: string;
   alias?: string;
@@ -207,6 +211,7 @@ export type EventKind =
   | 'nic_changed'
   | 'scan_completed'
   | 'scan_limited'
+  | 'ip_changed'
   | 'engine_status'
   | 'snapshot_created';
 

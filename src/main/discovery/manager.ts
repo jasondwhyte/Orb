@@ -94,6 +94,7 @@ export class ObservatoryManager {
   private tailscaleAvailable = false;
   private autoScanTimers = new Map<string, NodeJS.Timeout>();
   private nicPollTimer: NodeJS.Timeout | null = null;
+  private arpReconcileTimer: NodeJS.Timeout | null = null;
   private adapterSignature = '';
   private initialized = false;
   private syncing = false;
@@ -177,6 +178,12 @@ export class ObservatoryManager {
       void this.refreshAdapters(false);
     }, 2000);
 
+    // Follow DHCP changes from the Windows ARP cache once a minute. This only reads a table the
+    // OS already keeps; it sends no traffic.
+    this.arpReconcileTimer = setInterval(() => {
+      void this.reconcileFromArpCache();
+    }, 60_000);
+
     // Schedule periodic auto-scans for configured networks
     this.rebuildAutoScanTimers();
 
@@ -192,6 +199,10 @@ export class ObservatoryManager {
     if (this.nicPollTimer) {
       clearInterval(this.nicPollTimer);
       this.nicPollTimer = null;
+    }
+    if (this.arpReconcileTimer) {
+      clearInterval(this.arpReconcileTimer);
+      this.arpReconcileTimer = null;
     }
     for (const t of this.autoScanTimers.values()) clearInterval(t);
     this.autoScanTimers.clear();
@@ -371,6 +382,7 @@ export class ObservatoryManager {
   private async seedFromArpAndTailscale(tsSnap?: Awaited<ReturnType<typeof discoverTailscalePeers>>): Promise<void> {
     try {
       const arpRows = await this.native.getArpTable();
+      const unique = ObservatoryManager.uniqueMacs(arpRows);
       for (const row of arpRows) {
         const net = this.findNetworkForIp(row.ip);
         if (!net) continue;
@@ -386,7 +398,7 @@ export class ObservatoryManager {
           trusted: isGw,
           pinned: isGw,
           discoveredBy: ['arp'],
-        });
+        }, { matchByMac: unique.has(row.mac.toUpperCase()) });
       }
     } catch {
       // ignore
@@ -426,6 +438,30 @@ export class ObservatoryManager {
         profile: 'standard',
       });
     }
+  }
+
+  /** Move known devices whose IP changed, using only the OS's ARP cache. Never creates hosts. */
+  public async reconcileFromArpCache(): Promise<number> {
+    let rows: Awaited<ReturnType<NativeBridge['getArpTable']>>;
+    try {
+      rows = await this.native.getArpTable();
+    } catch {
+      return 0;
+    }
+    const unique = ObservatoryManager.uniqueMacs(rows);
+    let moved = 0;
+    for (const row of rows) {
+      const mac = row.mac.toUpperCase();
+      if (!unique.has(mac)) continue;
+      const net = this.findNetworkForIp(row.ip);
+      if (!net) continue;
+      const known = this.findHost(net.id, row.ip, mac, true);
+      if (!known || known.ip === row.ip || known.mac?.toUpperCase() !== mac) continue;
+      this.upsertHost(net.id, row.ip, { mac }, { matchByMac: true });
+      moved++;
+    }
+    if (moved > 0) this.onStateMutated('hosts');
+    return moved;
   }
 
   public findNetworkForIp(ip: string): NetworkGroup | undefined {
@@ -504,14 +540,70 @@ export class ObservatoryManager {
     return true;
   }
 
-  public upsertHost(networkId: string, ip: string, rawPatch: Partial<HostRecord> = {}): { host: HostRecord; isNew: boolean; macChanged?: { oldMac: string; newMac: string } } {
-    const patch = definedOnly(rawPatch);
+  /**
+   * Find the record for a device on a network.
+   *
+   * With matchByMac, a discovered device is identified by its MAC address, so a DHCP lease change
+   * moves the existing record to the new IP instead of creating a "new device". Hosts the user added
+   * by hand and the network's gateway keep IP identity: a different MAC there is a MAC change (the
+   * ARP-spoofing guard), not a different device.
+   */
+  public findHost(networkId: string, ip: string, mac?: string, matchByMac = false): HostRecord | undefined {
     const cleanIp = ip.trim();
-    const id = `${networkId}::${cleanIp}`;
-    const existing = this.hosts.get(id);
     const net = this.networks.get(networkId);
+    const upperMac = mac?.toUpperCase();
+    const inNet = Array.from(this.hosts.values()).filter((h) => h.networkId === networkId);
+
+    if (matchByMac && upperMac) {
+      const byMac = inNet.find((h) => h.mac?.toUpperCase() === upperMac && !this.hasIpIdentity(h, net));
+      if (byMac) return byMac;
+    }
+
+    const atIp = inNet.filter((h) => h.ip === cleanIp && !h.stale);
+    if (atIp.length === 0) return undefined;
+    const exact = atIp.find((h) => !upperMac || !h.mac || h.mac.toUpperCase() === upperMac);
+    if (exact) return exact;
+    // Only a different MAC is at this IP. For IP-identity hosts that is a MAC change on the same
+    // record; for discovered hosts (with MAC matching on) it is a different device.
+    const ipIdentity = atIp.find((h) => this.hasIpIdentity(h, net));
+    if (ipIdentity) return ipIdentity;
+    return matchByMac ? undefined : atIp[0];
+  }
+
+  private hasIpIdentity(host: HostRecord, net: NetworkGroup | undefined): boolean {
+    return host.discoveredBy.includes('manual') || net?.gatewayIp === host.ip || net?.kind === 'wan' || net?.kind === 'vpn';
+  }
+
+  private newHostId(networkId: string, ip: string): string {
+    const base = `${networkId}::${ip}`;
+    if (!this.hosts.has(base)) return base;
+    let n = 2;
+    while (this.hosts.has(`${base}#${n}`)) n++;
+    return `${base}#${n}`;
+  }
+
+  public upsertHost(
+    networkId: string,
+    ip: string,
+    rawPatch: Partial<HostRecord> = {},
+    opts: { matchByMac?: boolean } = {},
+  ): {
+    host: HostRecord;
+    isNew: boolean;
+    macChanged?: { oldMac: string; newMac: string };
+    ipChanged?: { oldIp: string; newIp: string };
+  } {
+    const patch = definedOnly(rawPatch);
+    if (patch.mac) patch.mac = patch.mac.toUpperCase();
+    const cleanIp = ip.trim();
+    const net = this.networks.get(networkId);
+    const existing = this.findHost(networkId, cleanIp, patch.mac, Boolean(opts.matchByMac));
 
     if (!existing) {
+      // A new device took over an address an old record still points at: that record is stale
+      // until its MAC shows up again somewhere else.
+      if (patch.mac) this.markStaleAt(networkId, cleanIp, undefined);
+      const id = this.newHostId(networkId, cleanIp);
       const host: HostRecord = {
         id,
         networkId,
@@ -535,6 +627,7 @@ export class ObservatoryManager {
         ssdpInfo: patch.ssdpInfo,
         netbiosInfo: patch.netbiosInfo,
         tailscaleInfo: patch.tailscaleInfo,
+        ipv6: patch.ipv6,
         ports: patch.ports || [],
         probe: patch.probe || createDefaultProbe(this.settings, net?.sourceIp),
         stats: patch.stats || createInitialStats(),
@@ -545,9 +638,18 @@ export class ObservatoryManager {
       return { host, isNew: true };
     }
 
+    let ipChanged: { oldIp: string; newIp: string } | undefined;
+    if (existing.ip !== cleanIp) {
+      ipChanged = { oldIp: existing.ip, newIp: cleanIp };
+      this.markStaleAt(networkId, cleanIp, existing.id);
+      existing.previousIps = Array.from(new Set([...(existing.previousIps || []), existing.ip])).slice(-10);
+      // Failures counted against the old address say nothing about the device.
+      existing.stats.consecutiveFailures = 0;
+    }
+
     let macChanged: { oldMac: string; newMac: string } | undefined;
-    if (patch.mac && existing.mac && patch.mac.toUpperCase() !== existing.mac.toUpperCase()) {
-      macChanged = { oldMac: existing.mac, newMac: patch.mac.toUpperCase() };
+    if (patch.mac && existing.mac && patch.mac !== existing.mac.toUpperCase()) {
+      macChanged = { oldMac: existing.mac, newMac: patch.mac };
       const prevs = new Set(existing.previousMacs || []);
       prevs.add(existing.mac);
       existing.previousMacs = Array.from(prevs);
@@ -557,9 +659,10 @@ export class ObservatoryManager {
     const merged: HostRecord = {
       ...existing,
       ...patch,
-      id,
+      id: existing.id,
       networkId,
       ip: cleanIp,
+      stale: false,
       mac: patch.mac || existing.mac,
       vendor: patch.vendor || existing.vendor || lookupVendor(patch.mac || existing.mac),
       hostname: patch.hostname || existing.hostname,
@@ -601,9 +704,48 @@ export class ObservatoryManager {
       if (cls.osGuess) merged.osGuess = cls.osGuess;
     }
 
-    this.hosts.set(id, merged);
-    this.db.saveHost(merged);
-    return { host: merged, isNew: false, macChanged };
+    // Update in place so anything holding this record (e.g. an in-flight probe) stays current.
+    Object.assign(existing, merged);
+    this.db.saveHost(existing);
+    if (ipChanged) {
+      this.alerts.emitEvent({
+        severity: 'info',
+        kind: 'ip_changed',
+        networkId,
+        hostId: existing.id,
+        hostIp: cleanIp,
+        title: `${existing.alias || existing.hostname || existing.mac || cleanIp} moved to ${cleanIp}`,
+        detail: `Same device (${existing.mac}) now at ${cleanIp}, previously ${ipChanged.oldIp}. Its history and settings came with it.`,
+      });
+    }
+    return { host: existing, isNew: false, macChanged, ipChanged };
+  }
+
+  /** Park any other record that still claims this IP; the address now belongs to someone else. */
+  private markStaleAt(networkId: string, ip: string, exceptId: string | undefined): void {
+    for (const h of this.hosts.values()) {
+      if (h.networkId !== networkId || h.ip !== ip || h.id === exceptId || h.stale) continue;
+      if (this.hasIpIdentity(h, this.networks.get(networkId))) continue;
+      h.stale = true;
+      h.status = 'unknown';
+      h.stats.consecutiveFailures = 0;
+      this.db.saveHost(h);
+    }
+  }
+
+  /**
+   * MACs that answer for more than one IP in a single observation (Wi-Fi extenders doing MAC
+   * NAT, routers with several addresses) cannot identify a device, so callers match those by IP.
+   */
+  public static uniqueMacs(entries: Array<{ ip: string; mac?: string }>): Set<string> {
+    const ipsByMac = new Map<string, Set<string>>();
+    for (const e of entries) {
+      if (!e.mac) continue;
+      const m = e.mac.toUpperCase();
+      if (!ipsByMac.has(m)) ipsByMac.set(m, new Set());
+      ipsByMac.get(m)!.add(e.ip);
+    }
+    return new Set(Array.from(ipsByMac.entries()).filter(([, ips]) => ips.size === 1).map(([m]) => m));
   }
 
   public updateHost(id: string, patch: Partial<HostRecord>): HostRecord | null {
@@ -620,10 +762,10 @@ export class ObservatoryManager {
     if (patch.deviceClass !== undefined && patch.deviceClass !== existing.deviceClass) {
       updated.deviceClassLocked = patch.deviceClass !== 'unknown';
     }
-    this.hosts.set(id, updated);
-    this.db.saveHost(updated);
+    Object.assign(existing, updated);
+    this.db.saveHost(existing);
     this.onStateMutated('hosts');
-    return updated;
+    return existing;
   }
 
   public deleteHost(id: string): boolean {
@@ -932,6 +1074,10 @@ export class ObservatoryManager {
 
       // Merge all discovered hosts into inventory & fire discovery alerts
       let newCount = 0;
+      const identifiable =
+        net.kind === 'local' || net.kind === 'virtual' || net.kind === 'custom'
+          ? ObservatoryManager.uniqueMacs(Array.from(foundIps.entries()).map(([ip, r]) => ({ ip, mac: r.mac })))
+          : new Set<string>();
       for (const [ip, rec] of foundIps) {
         const openPorts = portMap.get(ip);
         const vendor = lookupVendor(rec.mac);
@@ -949,7 +1095,8 @@ export class ObservatoryManager {
           responderTtl: rec.ttl,
         });
 
-        const existedBefore = this.hosts.has(`${net.id}::${ip}`);
+        const matchByMac = Boolean(rec.mac && identifiable.has(rec.mac.toUpperCase()));
+        const existedBefore = Boolean(this.findHost(net.id, ip, rec.mac, matchByMac));
         const { host, isNew, macChanged } = this.upsertHost(net.id, ip, {
           mac: rec.mac,
           vendor,
@@ -963,7 +1110,7 @@ export class ObservatoryManager {
           ssdpInfo: rec.ssdp,
           netbiosInfo: rec.netbios,
           ports: openPorts,
-        });
+        }, { matchByMac });
 
         if (rec.rttMs !== undefined && rec.rttMs !== null && host.stats.lastRttMs === null) {
           host.stats.lastRttMs = rec.rttMs;

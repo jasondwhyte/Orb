@@ -19,7 +19,7 @@ describe('ObservatoryManager discovery', () => {
 
     await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
 
-    const host = h.observatory.getHost(`${net.id}::192.168.50.7`)!;
+    const host = h.observatory.getHosts().find((x) => x.ip === '192.168.50.7')!;
     expect(host.status).toBe('online');
     expect(host.mac).toBe('AA:BB:CC:00:00:07');
   });
@@ -62,13 +62,80 @@ describe('ObservatoryManager discovery', () => {
     expect(h.eventsOfKind('host_discovered')).toHaveLength(1);
   });
 
-  it('raises a MAC change on a known address', async () => {
+  it('follows a device to its new IP when DHCP moves it, keeping its history', async () => {
     const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.60.0/24' });
-    h.native.arpSweepHits = [{ ip: '192.168.60.1', mac: 'AA:BB:CC:00:00:01' }];
+    h.native.arpSweepHits = [{ ip: '192.168.60.5', mac: 'AA:BB:CC:00:00:05' }];
     await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    const before = h.observatory.getHosts().find((x) => x.ip === '192.168.60.5')!;
+    h.observatory.updateHost(before.id, { alias: 'Living room TV' });
+
+    h.native.arpSweepHits = [{ ip: '192.168.60.9', mac: 'AA:BB:CC:00:00:05' }];
+    const res = await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+
+    expect(res.newCount).toBe(0);
+    const after = h.observatory.getHost(before.id)!;
+    expect(after.ip).toBe('192.168.60.9');
+    expect(after.alias).toBe('Living room TV');
+    expect(after.previousIps).toEqual(['192.168.60.5']);
+    expect(h.observatory.getHosts().filter((x) => x.networkId === net.id)).toHaveLength(1);
+    expect(h.eventsOfKind('host_discovered')).toHaveLength(0);
+    expect(h.eventsOfKind('ip_changed')).toHaveLength(1);
+  });
+
+  it('treats a different MAC at a reused IP as a new device and parks the old record', async () => {
+    const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.60.0/24' });
+    h.native.arpSweepHits = [{ ip: '192.168.60.20', mac: 'AA:BB:CC:00:00:20' }];
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    const old = h.observatory.getHosts().find((x) => x.ip === '192.168.60.20')!;
+
+    h.native.arpSweepHits = [{ ip: '192.168.60.20', mac: 'DE:AD:BE:EF:00:20' }];
+    const res = await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(res.newCount).toBe(1);
+    expect(h.observatory.getHost(old.id)!.stale).toBe(true);
+    expect(h.eventsOfKind('host_discovered')).toHaveLength(1);
+    expect(h.eventsOfKind('mac_changed')).toHaveLength(0);
+
+    // The old device turns up again elsewhere: its record un-parks and moves.
+    h.native.arpSweepHits = [
+      { ip: '192.168.60.20', mac: 'DE:AD:BE:EF:00:20' },
+      { ip: '192.168.60.33', mac: 'AA:BB:CC:00:00:20' },
+    ];
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(h.observatory.getHost(old.id)).toMatchObject({ ip: '192.168.60.33', stale: false });
+  });
+
+  it('does not collapse devices behind a Wi-Fi extender that share one MAC', async () => {
+    const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.60.0/24' });
+    const shared = '11:22:33:44:55:66';
+    h.native.arpSweepHits = [40, 41, 42].map((n) => ({ ip: `192.168.60.${n}`, mac: shared }));
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    const hosts = h.observatory.getHosts().filter((x) => x.networkId === net.id);
+    expect(hosts.map((x) => x.ip).sort()).toEqual(['192.168.60.40', '192.168.60.41', '192.168.60.42']);
+    expect(h.eventsOfKind('ip_changed')).toHaveLength(0);
+  });
+
+  it('keeps the ARP-spoofing guard for monitors added by hand', async () => {
+    const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.60.0/24' });
+    h.observatory.upsertHost(net.id, '192.168.60.1', { mac: 'AA:BB:CC:00:00:01', discoveredBy: ['manual'] });
     h.native.arpSweepHits = [{ ip: '192.168.60.1', mac: 'DE:AD:BE:EF:00:01' }];
     await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
     expect(h.eventsOfKind('mac_changed')).toHaveLength(1);
+    expect(h.observatory.getHosts().filter((x) => x.networkId === net.id)).toHaveLength(1);
+  });
+
+  it('follows DHCP changes from the ARP cache without sending traffic', async () => {
+    const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.60.0/24' });
+    const { host } = h.observatory.upsertHost(net.id, '192.168.60.50', { mac: 'AA:BB:CC:00:00:50', discoveredBy: ['arp'] });
+    h.native.arpTable = [
+      { ip: '192.168.60.77', mac: 'AA:BB:CC:00:00:50' },
+      { ip: '192.168.60.78', mac: 'AA:BB:CC:00:00:99' }, // unknown device: not created
+    ];
+    expect(await h.observatory.reconcileFromArpCache()).toBe(1);
+    expect(h.observatory.getHost(host.id)!.ip).toBe('192.168.60.77');
+    expect(h.observatory.getHosts().some((x) => x.ip === '192.168.60.78')).toBe(false);
+    expect(h.native.pingedTargets).toHaveLength(0);
   });
 
   it('says so when a large range is only partly swept, once per network', async () => {

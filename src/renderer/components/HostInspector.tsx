@@ -458,6 +458,18 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
             <span className="font-mono-tabular text-right">{formatRelativeTime(host.stats.lastSeenAt)}</span>
           </div>
 
+          {host.stale && (
+            <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300">
+              Another device now uses {host.ip}. Monitoring is paused until this device&apos;s MAC shows up again.
+            </div>
+          )}
+
+          {host.previousIps && host.previousIps.length > 0 && (
+            <div className="p-2 rounded-lg border text-[11px]" style={{ borderColor: 'var(--orb-border)', color: 'var(--orb-text-muted)' }}>
+              Previously at: <span className="font-mono-tabular">{host.previousIps.join(', ')}</span>
+            </div>
+          )}
+
           {host.previousMacs && host.previousMacs.length > 0 && (
             <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-300">
               Previous MAC(s): <span className="font-mono-tabular">{host.previousMacs.join(', ')}</span>

@@ -134,7 +134,7 @@ export class MonitorScheduler {
     const dueOther: HostRecord[] = [];
 
     for (const h of hosts) {
-      if (!h.monitoringEnabled || !enabledNetIds.has(h.networkId)) continue;
+      if (!h.monitoringEnabled || h.stale || !enabledNetIds.has(h.networkId)) continue;
       if (unreachableNetIds.has(h.networkId)) {
         // The adapter for this network is down (laptop left the Wi-Fi, VPN disconnected).
         // Probing would only produce a burst of false "offline" alerts, so park the host.
@@ -183,7 +183,10 @@ export class MonitorScheduler {
       });
 
       const byId = new Map(results.map((r) => [r.id || r.target, r]));
-      for (const h of hosts) {
+      for (const spec of specs) {
+        // The host may have been deleted, moved to a new IP or gone stale while the batch ran.
+        const h = this.observatory.getHost(spec.id);
+        if (!h || h.ip !== spec.target || h.stale) continue;
         const res = byId.get(h.id);
         const sample: ProbeSample = {
           t: Date.now(),
@@ -202,6 +205,7 @@ export class MonitorScheduler {
   }
 
   private async runNonIcmpProbe(host: HostRecord): Promise<void> {
+    const probedIp = host.ip;
     try {
       const p = host.probe;
       let sample: ProbeSample;
@@ -239,7 +243,8 @@ export class MonitorScheduler {
         };
       }
 
-      this.recordSample(host, sample, null);
+      const current = this.observatory.getHost(host.id);
+      if (current && current.ip === probedIp && !current.stale) this.recordSample(current, sample, null);
     } catch {
       // ignore
     } finally {
