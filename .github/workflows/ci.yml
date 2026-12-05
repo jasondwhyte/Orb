@@ -10,10 +10,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Fast checks that need no Windows APIs: types, unit tests (fake engine) and the JS bundles.
+  # Fast checks that need no Windows APIs: types, lint, unit tests (fake engine), the JS bundles,
+  # and UI smoke tests of the built renderer with a stubbed window.orb.
   checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
@@ -27,9 +28,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
+      - run: pnpm run lint
+      - run: pnpm run format:check
       - run: pnpm test
       - run: pnpm run build:main
       - run: pnpm run build:renderer
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright test
 
   # Full build on Windows: compiles the C# engine with csc.exe and runs the live engine tests too.
   windows:

@@ -1,0 +1,119 @@
+import { expect, test, type Page } from '@playwright/test';
+import type { BootstrapState } from '../../src/shared/types';
+import { buildFixtureState } from './fixture';
+
+/** Load the built renderer with window.orb stubbed from a fixture. Returns page errors seen so far. */
+async function openApp(page: Page, opts: { hash?: string; state?: Partial<BootstrapState> } = {}): Promise<string[]> {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(`console: ${m.text()}`);
+  });
+  await page.addInitScript(
+    (json) => {
+      const st = JSON.parse(json);
+      const calls: Array<[string, unknown[]]> = [];
+      (window as unknown as { __orbCalls: typeof calls }).__orbCalls = calls;
+      const fixed: Record<string, (...args: unknown[]) => unknown> = {
+        getBootstrap: async () => st,
+        getHostHistory: async () => [],
+        getHostRollups: async () => [],
+        getStorageStats: async () => ({
+          engine: 'sqlite',
+          dbPath: 'C:/Users/me/AppData/Roaming/Orb/data/orb.db',
+          sizeBytes: 1024,
+          sampleCount: 10,
+        }),
+        refreshAdapters: async () => st.adapters,
+      };
+      (window as unknown as { orb: unknown }).orb = new Proxy(fixed, {
+        get: (target, key: string) => {
+          if (key in target) return target[key];
+          if (key.startsWith('on')) return () => () => {};
+          return async (...args: unknown[]) => {
+            calls.push([key, args]);
+            return null;
+          };
+        },
+      });
+    },
+    JSON.stringify(buildFixtureState(opts.state)),
+  );
+  await page.goto(`/index.html${opts.hash ?? ''}`);
+  // Wait for the bootstrap to render, so keyboard shortcuts are wired before a test presses them.
+  if (!opts.hash) await expect(page.getByRole('button', { name: /^Pulse Matrix/ })).toBeVisible();
+  return errors;
+}
+
+const calls = (page: Page) => page.evaluate(() => (window as unknown as { __orbCalls: Array<[string, unknown[]]> }).__orbCalls);
+
+test('every view renders without errors', async ({ page }) => {
+  const errors = await openApp(page);
+  const main = page.locator('main');
+  await expect(main.locator('canvas').first()).toBeVisible(); // 1: Orbital Radar
+  const checks: Array<[string, RegExp]> = [
+    ['2', /Showing 13 hosts/],
+    ['3', /Deep Discovery Lab/],
+    ['4', /Path Radar/],
+    ['5', /Events, Alert Rules/],
+    ['6', /Engine Options, Themes/],
+  ];
+  for (const [key, text] of checks) {
+    await page.keyboard.press(key);
+    await expect(main.getByText(text).first(), `view ${key}`).toBeVisible();
+  }
+  await page.keyboard.press('1');
+  await expect(main.locator('canvas').first()).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('host inspector shows IPv6 addresses and the snooze menu', async ({ page }) => {
+  const errors = await openApp(page);
+  await page.keyboard.press('2');
+  await page.getByText('Home Router').first().click();
+  const inspector = page.locator('aside').last();
+  await expect(inspector.getByText('2001:db8::1')).toBeVisible();
+  await inspector.getByRole('button', { name: /Snooze or mute/ }).click();
+  await page.getByRole('menuitem', { name: 'Snooze 1 hour' }).click();
+  const [[name, [id, patch]]] = (await calls(page)).filter(([n]) => n === 'updateHost');
+  expect(name).toBe('updateHost');
+  expect(id).toBe('net-lan::192.168.1.1');
+  expect(patch).toMatchObject({ muted: false, mutedUntil: expect.any(Number) });
+  await inspector.getByRole('button', { name: '30D' }).click();
+  await expect(inspector.getByText('No hourly history yet')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('a running sweep can be stopped from Discovery Lab', async ({ page }) => {
+  const errors = await openApp(page);
+  await page.keyboard.press('3');
+  await expect(page.getByText('Sweeping 513-768 of 1,022 addresses · 3 found')).toBeVisible();
+  await page.getByRole('button', { name: /Stop · 48%/ }).click();
+  expect((await calls(page)).filter(([n]) => n === 'cancelScan')).toEqual([['cancelScan', ['net-lab']]]);
+  expect(errors).toEqual([]);
+});
+
+test('says so when the probe engine is offline', async ({ page }) => {
+  const errors = await openApp(page, { state: { engine: { ok: false, error: 'Native engine not found at C:/Orb/OrbEngine.exe.' } } });
+  await expect(page.getByRole('alert').filter({ hasText: 'Native engine not found' })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('command palette finds a device by its IPv6 address', async ({ page }) => {
+  const errors = await openApp(page);
+  await page.keyboard.press('Control+k');
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  const search = palette.getByRole('textbox');
+  await search.fill('2001:db8::1');
+  await expect(palette.getByText('Home Router')).toBeVisible();
+  await expect(palette.getByText('device-2', { exact: true })).toHaveCount(0);
+  await search.fill('2001:db8::1234'); // matches nothing
+  await expect(palette.getByText('Home Router')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('the floating mini-HUD renders', async ({ page }) => {
+  const errors = await openApp(page, { hash: '#/hud' });
+  await expect(page.getByText('ORB HUD')).toBeVisible();
+  expect(errors).toEqual([]);
+});

@@ -20,6 +20,7 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:native": "pnpm run build:native && vitest run",
+    "test:ui": "pnpm run build:renderer && playwright test",
     "package:dir": "pnpm run build && electron-builder --win --dir",
     "package:nsis": "pnpm run build && electron-builder --win nsis",
     "install:local": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1"

@@ -6,3 +6,5 @@ release/
 Thumbs.db
 orb.db*
 .env
+test-results/
+playwright-report/
