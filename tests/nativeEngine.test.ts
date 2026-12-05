@@ -1,11 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
 import path from 'node:path';
 import { NativeBridge } from '../src/main/nativeBridge';
 import { probeDnsServer, probeHttpTiming } from '../src/main/monitoring/probes';
 import { discoverTailscalePeers } from '../src/main/discovery/tailscale';
 
-describe('Native Win32 Engine Live Integration', () => {
-  const bridge = new NativeBridge(path.resolve(process.cwd(), 'dist/native/OrbEngine.exe'));
+const ENGINE_EXE = path.resolve(process.cwd(), 'dist/native/OrbEngine.exe');
+
+// Needs Windows and a compiled engine ("pnpm run build:native"); CI runs it on windows-latest.
+describe.skipIf(process.platform !== 'win32' || !fs.existsSync(ENGINE_EXE))('Native Win32 Engine Live Integration', () => {
+  const bridge = new NativeBridge(ENGINE_EXE);
 
   beforeAll(() => {
     bridge.start();
