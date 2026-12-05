@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, screen } from 'electron';
+import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, screen, session, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,6 +11,7 @@ import { ObservatoryManager } from './discovery/manager';
 import { MonitorScheduler } from './monitoring/scheduler';
 import { TraceManager } from './monitoring/traceroute';
 import { registerIpcHandlers } from './ipc';
+import { createRendererUrlCheck, hardenSession, installAppHardening, isTrustedIpcSender } from './security';
 
 // Single instance lock on Windows
 const gotLock = app.requestSingleInstanceLock();
@@ -115,7 +116,9 @@ function createMainWindow(): BrowserWindow {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
+      webviewTag: false,
+      spellcheck: false,
     },
   });
 
@@ -163,7 +166,9 @@ function toggleMiniHud(): boolean {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
+      webviewTag: false,
+      spellcheck: false,
     },
   });
 
@@ -230,6 +235,9 @@ function setupTray(): void {
   });
 }
 
+const isRendererUrl = createRendererUrlCheck(getRendererUrl());
+installAppHardening(app, isRendererUrl, (url) => void shell.openExternal(url));
+
 app.on('second-instance', () => {
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore();
@@ -239,6 +247,7 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(async () => {
+  hardenSession(session.defaultSession);
   const dataDir = path.join(app.getPath('userData'), 'data');
   native = new NativeBridge();
   // start() records a failure instead of throwing, so the window still opens and can explain it.
@@ -316,6 +325,7 @@ app.whenReady().then(async () => {
   });
 
   registerIpcHandlers({
+    isTrustedSender: (event) => isTrustedIpcSender(event, isRendererUrl),
     native,
     db,
     alerts,

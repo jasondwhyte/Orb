@@ -276,6 +276,103 @@ export function validateAlertRule(rule: unknown): AlertRule {
   };
 }
 
+function requireTarget(value: unknown): string {
+  if (typeof value !== 'string' || !isValidHostTarget(value)) fail('Target must be an IPv4 address or a host name');
+  return value.trim();
+}
+
+function optionalInt(value: unknown, label: string, min: number, max: number): number | undefined {
+  return value === undefined || value === null ? undefined : intInRange(value, label, min, max);
+}
+
+function paramsObject(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object') fail('Diagnostic parameters are missing');
+  return raw as Record<string, unknown>;
+}
+
+export interface PingParams {
+  target: string;
+  sourceIp?: string;
+  timeoutMs?: number;
+  payloadSize?: number;
+  ttl?: number;
+  dontFragment?: boolean;
+  count?: number;
+}
+
+export function validatePingParams(raw: unknown): PingParams {
+  const p = paramsObject(raw);
+  return {
+    target: requireTarget(p.target),
+    sourceIp: optionalIpv4(p.sourceIp, 'Source address'),
+    timeoutMs: optionalInt(p.timeoutMs, 'Timeout (ms)', 100, 10_000),
+    payloadSize: optionalInt(p.payloadSize, 'Payload size', 0, 65_500),
+    ttl: optionalInt(p.ttl, 'TTL', 1, 255),
+    dontFragment: Boolean(p.dontFragment),
+    count: optionalInt(p.count, 'Count', 1, 20),
+  };
+}
+
+export interface TraceParams {
+  target: string;
+  sourceIp?: string;
+  maxHops?: number;
+  intervalMs?: number;
+  payloadSize?: number;
+}
+
+export function validateTraceParams(raw: unknown): TraceParams {
+  const p = paramsObject(raw);
+  return {
+    target: requireTarget(p.target),
+    sourceIp: optionalIpv4(p.sourceIp, 'Source address'),
+    maxHops: optionalInt(p.maxHops, 'Max hops', 1, 64),
+    intervalMs: optionalInt(p.intervalMs, 'Interval (ms)', 500, 60_000),
+    payloadSize: optionalInt(p.payloadSize, 'Payload size', 0, 65_500),
+  };
+}
+
+export function validatePathMtuParams(raw: unknown): { target: string; sourceIp?: string; maxMtu?: number } {
+  const p = paramsObject(raw);
+  return {
+    target: requireTarget(p.target),
+    sourceIp: optionalIpv4(p.sourceIp, 'Source address'),
+    maxMtu: optionalInt(p.maxMtu, 'Max MTU', 576, 9_216),
+  };
+}
+
+/** Accepts a full http(s) URL or a bare host[:port][/path], which the HTTP probe prefixes with https://. */
+export function validateProbeUrl(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) fail('URL is required');
+  const v = value.trim();
+  if (v.length > 2048) fail('URL is too long');
+  return validateHttpUrl(/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : `https://${v}`);
+}
+
+export function validatePortList(value: unknown): number[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) fail('Ports must be a list');
+  if (value.length > 1024) fail('Scan at most 1024 ports at a time');
+  return [...new Set(value.map((p) => intInRange(p, 'Port', 1, 65_535)))];
+}
+
+export function validateWakeOnLan(mac: unknown, broadcastAddress: unknown): { mac: string; broadcastAddress?: string } {
+  if (typeof mac !== 'string' || mac.replace(/[^a-fA-F0-9]/g, '').length !== 12) fail('MAC address is not valid');
+  return { mac, broadcastAddress: optionalIpv4(broadcastAddress, 'Broadcast address') };
+}
+
+export function validateNumber(value: unknown, label: string, min: number, max: number): number {
+  return numberInRange(value, label, min, max);
+}
+
+export function validateDnsBenchmark(domain: unknown, recordType: unknown): { domain: string; recordType: (typeof DNS_RECORD_TYPES)[number] } {
+  const d = typeof domain === 'string' && domain.trim() ? domain.trim() : 'cloudflare.com';
+  if (!isValidHostname(d)) fail('Domain is not a valid host name');
+  const t = recordType ?? 'A';
+  if (!DNS_RECORD_TYPES.includes(t as (typeof DNS_RECORD_TYPES)[number])) fail('Record type is not supported');
+  return { domain: d, recordType: t as (typeof DNS_RECORD_TYPES)[number] };
+}
+
 /** Strip the "Error invoking remote method ..." wrapper Electron adds to rejected IPC calls. */
 export function friendlyIpcError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);

@@ -18,6 +18,7 @@ import type {
   TraceSessionState,
 } from '@shared/types';
 import { formatRtt, formatRttShort } from '../utils/format';
+import { friendlyIpcError } from '@shared/validation';
 
 interface PathRadarViewProps {
   adapters: NetworkAdapterInfo[];
@@ -57,6 +58,16 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
   const [dnsRunning, setDnsRunning] = useState(false);
   const [dnsResults, setDnsResults] = useState<DnsBenchmarkEntry[]>([]);
 
+  const [diagError, setDiagError] = useState<string | null>(null);
+  const runDiag = async (fn: () => Promise<void>) => {
+    setDiagError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setDiagError(friendlyIpcError(err));
+    }
+  };
+
   const activeIps = adapters
     .filter((a) => a.status === 'Up')
     .flatMap((a) => a.ipv4.map((v) => ({ label: `${a.name} (${v.address})`, ip: v.address })));
@@ -88,12 +99,14 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
   const handleStartTrace = (e: React.FormEvent) => {
     e.preventDefault();
     if (!traceTarget.trim()) return;
-    void window.orb.startTrace({
-      target: traceTarget.trim(),
-      sourceIp: traceSourceIp || undefined,
-      maxHops: traceMaxHops,
-      payloadSize: tracePayload,
-      intervalMs: 1800,
+    void runDiag(async () => {
+      await window.orb.startTrace({
+        target: traceTarget.trim(),
+        sourceIp: traceSourceIp || undefined,
+        maxHops: traceMaxHops,
+        payloadSize: tracePayload,
+        intervalMs: 1800,
+      });
     });
   };
 
@@ -102,12 +115,14 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
     if (!mtuTarget.trim()) return;
     setMtuRunning(true);
     try {
-      const res = await window.orb.runPathMtu({
-        target: mtuTarget.trim(),
-        sourceIp: traceSourceIp || undefined,
-        maxMtu: mtuMax,
+      await runDiag(async () => {
+        const res = await window.orb.runPathMtu({
+          target: mtuTarget.trim(),
+          sourceIp: traceSourceIp || undefined,
+          maxMtu: mtuMax,
+        });
+        setMtuResult(res);
       });
-      setMtuResult(res);
     } finally {
       setMtuRunning(false);
     }
@@ -117,15 +132,17 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
     if (!pingTarget.trim()) return;
     setPingRunning(true);
     try {
-      const res = await window.orb.runAdhocPing({
-        target: pingTarget.trim(),
-        sourceIp: traceSourceIp || undefined,
-        count: pingCount,
-        payloadSize: pingSize,
-        ttl: pingTtl,
-        dontFragment: pingDf,
+      await runDiag(async () => {
+        const res = await window.orb.runAdhocPing({
+          target: pingTarget.trim(),
+          sourceIp: traceSourceIp || undefined,
+          count: pingCount,
+          payloadSize: pingSize,
+          ttl: pingTtl,
+          dontFragment: pingDf,
+        });
+        setPingResults(res);
       });
-      setPingResults(res);
     } finally {
       setPingRunning(false);
     }
@@ -135,8 +152,9 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
     if (!httpUrl.trim()) return;
     setHttpRunning(true);
     try {
-      const res = await window.orb.runHttpProbe(httpUrl.trim(), 5000);
-      setHttpResult(res);
+      await runDiag(async () => {
+        setHttpResult(await window.orb.runHttpProbe(httpUrl.trim(), 5000));
+      });
     } finally {
       setHttpRunning(false);
     }
@@ -145,8 +163,9 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
   const handleRunDns = async () => {
     setDnsRunning(true);
     try {
-      const res = await window.orb.runDnsBenchmark(dnsDomain.trim() || 'cloudflare.com', dnsType);
-      setDnsResults(res);
+      await runDiag(async () => {
+        setDnsResults(await window.orb.runDnsBenchmark(dnsDomain.trim() || 'cloudflare.com', dnsType));
+      });
     } finally {
       setDnsRunning(false);
     }
@@ -192,6 +211,19 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
           })}
         </div>
       </div>
+
+      {diagError && (
+        <div
+          role="alert"
+          className="shrink-0 rounded-lg border px-3 py-2 text-xs flex items-center justify-between gap-3"
+          style={{ borderColor: 'rgba(248, 113, 113, 0.4)', backgroundColor: 'rgba(248, 113, 113, 0.08)', color: '#fca5a5' }}
+        >
+          <span>{diagError}</span>
+          <button type="button" className="cursor-pointer opacity-80 hover:opacity-100" onClick={() => setDiagError(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* TAB 1: LIVE CONTINUOUS MTR */}
       {tab === 'mtr' && (

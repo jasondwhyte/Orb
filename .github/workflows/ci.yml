@@ -47,3 +47,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - run: pnpm test
+      - name: Package (unpacked)
+        run: pnpm exec electron-builder --win --dir --publish never
+      - name: Check Electron fuses
+        run: pnpm dlx @electron/fuses@1.8.0 read --app release/win-unpacked/Orb.exe
+      - name: Smoke-launch packaged app
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "release\win-unpacked\Orb.exe" -PassThru
+          Start-Sleep -Seconds 12
+          if ($p.HasExited) { throw "Orb exited during startup with code $($p.ExitCode)" }
+          Stop-Process -Id $p.Id -Force
+          Get-Process -Name OrbEngine -ErrorAction SilentlyContinue | Stop-Process -Force

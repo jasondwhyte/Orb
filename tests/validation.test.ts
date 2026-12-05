@@ -85,3 +85,36 @@ describe('input validation', () => {
     expect(friendlyIpcError(new Error('plain'))).toBe('plain');
   });
 });
+
+describe('diagnostic input validation', () => {
+  it('validates ping, trace and MTU parameters', async () => {
+    const v = await import('../src/shared/validation');
+    expect(v.validatePingParams({ target: ' 8.8.8.8 ', count: 4, ttl: 64, sourceIp: '' })).toMatchObject({
+      target: '8.8.8.8',
+      count: 4,
+      ttl: 64,
+      sourceIp: undefined,
+    });
+    expect(() => v.validatePingParams({ target: '8.8.8.8', count: 500 })).toThrow('Count must be between 1 and 20');
+    expect(() => v.validatePingParams({ target: '8.8.8.8', ttl: 0 })).toThrow('TTL');
+    expect(() => v.validatePingParams(null)).toThrow('Diagnostic parameters are missing');
+    expect(() => v.validateTraceParams({ target: '-oProxyCommand=x' })).toThrow('Target must be');
+    expect(() => v.validatePathMtuParams({ target: 'example.com', maxMtu: 100 })).toThrow('Max MTU');
+    expect(v.validatePathMtuParams({ target: 'example.com' })).toMatchObject({ target: 'example.com' });
+  });
+
+  it('validates URLs, port lists, WoL and DNS benchmark input', async () => {
+    const v = await import('../src/shared/validation');
+    expect(v.validateProbeUrl('github.com')).toBe('https://github.com/');
+    expect(v.validateProbeUrl('http://10.0.0.1:8080/health')).toBe('http://10.0.0.1:8080/health');
+    expect(() => v.validateProbeUrl('file:///C:/Windows/win.ini')).toThrow('http:// or https://');
+    expect(v.validatePortList([22, 22, 443])).toEqual([22, 443]);
+    expect(v.validatePortList(undefined)).toBeUndefined();
+    expect(() => v.validatePortList([0])).toThrow('Port');
+    expect(() => v.validatePortList(Array.from({ length: 2000 }, (_, i) => i + 1))).toThrow('1024');
+    expect(v.validateWakeOnLan('00-11-22-33-44-55', '192.168.1.255')).toMatchObject({ broadcastAddress: '192.168.1.255' });
+    expect(() => v.validateWakeOnLan('00-11', undefined)).toThrow('MAC');
+    expect(v.validateDnsBenchmark('', undefined)).toEqual({ domain: 'cloudflare.com', recordType: 'A' });
+    expect(() => v.validateDnsBenchmark('example.com', 'ANY')).toThrow('Record type');
+  });
+});

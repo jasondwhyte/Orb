@@ -70,6 +70,16 @@ Orb only sends active traffic (ICMP/ARP sweeps, port scans) when you ask it to:
 
 Upgrading from 0.1.0 turns off the old defaults (10-minute sweeps on adapter networks, discovery at startup) once; intervals you changed yourself are kept.
 
+### Security model
+
+The UI runs in a sandboxed renderer and only talks to the main process through the `window.orb` bridge.
+
+- The main process answers IPC only from Orb's own top-level window, and validates every argument (targets, ports, URLs, sizes) before it reaches the probe engine.
+- Windows can't navigate away from Orb, open new windows, or embed webviews. Web links open in your default browser.
+- The packaged CSP allows no inline or remote scripts. Only the dev server relaxes it, for hot reload.
+- Browser permissions are denied except clipboard write (used by "copy" buttons).
+- The packaged `Orb.exe` has Electron fuses set: no `ELECTRON_RUN_AS_NODE`, no `NODE_OPTIONS`, no `--inspect`, app code only from `app.asar`, cookie encryption on. CI checks the fuses and smoke-launches the packaged app.
+
 ### Package & Install on Windows
 
 ```powershell
