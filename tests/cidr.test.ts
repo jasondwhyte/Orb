@@ -46,5 +46,7 @@ describe('IPv4 & CIDR Utilities', () => {
   it('narrows /20 or /16 virtual subnets around the local IP for fast discovery', () => {
     expect(smartScanCidr('172.29.112.1', '172.29.112.0/20')).toBe('172.29.112.0/24');
     expect(smartScanCidr('192.168.50.117', '192.168.50.0/24')).toBe('192.168.50.0/24');
+    expect(smartScanCidr('10.8.2.40', '10.8.0.0/22')).toBe('10.8.0.0/22');
+    expect(smartScanCidr('10.8.2.40', '10.8.0.0/21')).toBe('10.8.2.0/24');
   });
 });

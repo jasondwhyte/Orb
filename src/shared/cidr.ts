@@ -183,10 +183,16 @@ export function expandTargets(input: string, maxHosts = 1024): string[] {
  * For large subnets like /20 or /16 (e.g. Hyper-V/WSL 172.29.112.0/20),
  * narrow automatic active sweeps around the host's /24 unless user requests wider.
  */
+/** Most addresses one sweep will probe. Larger ranges are cut and the user is told. */
+export const SCAN_ADDRESS_LIMIT = 4096;
+
+/** Adapter subnets up to this size are swept whole; larger ones are narrowed to the /24 around this PC. */
+export const ADAPTER_SWEEP_MIN_PREFIX = 22;
+
 export function smartScanCidr(interfaceIp: string, cidr: string): string {
   const parsed = parseCidr(cidr);
   if (!parsed) return cidr;
-  if (parsed.prefix >= 23) return cidr; // /23 (510 hosts) or smaller is fast to sweep directly
+  if (parsed.prefix >= ADAPTER_SWEEP_MIN_PREFIX) return cidr; // /22 (1,022 hosts) or smaller is swept directly
   if (isValidIpv4(interfaceIp)) {
     const parts = interfaceIp.split('.');
     return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;

@@ -11,7 +11,7 @@ import type {
   ProbeConfig,
   SnapshotDiff,
 } from '../../shared/types';
-import { expandTargets, ipInCidr, isApipaIpv4, isTailscaleIp, isValidIpv4, parseCidr, smartScanCidr } from '../../shared/cidr';
+import { expandTargets, ipInCidr, isApipaIpv4, isTailscaleIp, isValidIpv4, parseCidr, SCAN_ADDRESS_LIMIT, smartScanCidr } from '../../shared/cidr';
 import { inferDeviceClass, lookupVendor } from '../../shared/oui';
 import type { NativeBridge } from '../nativeBridge';
 import type { OrbDatabase } from '../storage/database';
@@ -24,14 +24,18 @@ import { discoverTailscalePeers } from './tailscale';
 
 const NETWORK_PALETTE = ['#22d3a7', '#38bdf8', '#a78bfa', '#f59e0b', '#fb7185', '#34d399', '#60a5fa', '#c084fc'];
 
-/** Most addresses one sweep will probe. Larger ranges are cut and the user is told. */
-export const SCAN_ADDRESS_LIMIT = 512;
+export { SCAN_ADDRESS_LIMIT };
+
+/** Addresses per engine call. Keeps each call well inside the bridge timeout and lets a sweep be stopped between chunks. */
+export const SWEEP_CHUNK_SIZE = 256;
 
 export interface ScanResult {
   foundCount: number;
   newCount: number;
   /** Set when only part of the network's range was swept. */
   limitedNote?: string;
+  /** Set when the user stopped the sweep; what was found before that is kept. */
+  cancelled?: boolean;
 }
 
 /** Drop keys whose value is undefined so a partial update never erases stored data. */
@@ -99,6 +103,7 @@ export class ObservatoryManager {
   private initialized = false;
   private syncing = false;
   private limitWarned = new Set<string>();
+  private cancelRequested = new Set<string>();
 
   private onStateMutated: (reason: string) => void;
   private onScanProgress: (network: NetworkGroup) => void;
@@ -827,6 +832,16 @@ export class ObservatoryManager {
     return updated;
   }
 
+  /** Ask a running sweep to stop at the next chunk. Returns false when the network is not sweeping. */
+  public cancelScan(networkId: string): boolean {
+    const net = this.networks.get(networkId);
+    if (!net || net.scanStatus !== 'scanning') return false;
+    this.cancelRequested.add(networkId);
+    net.scanStage = 'Stopping after the current batch...';
+    this.onScanProgress({ ...net });
+    return true;
+  }
+
   public async scanNetwork(networkId: string, optionsOverride?: Partial<DiscoveryOptions>): Promise<ScanResult> {
     const net = this.networks.get(networkId);
     if (!net) return { foundCount: 0, newCount: 0 };
@@ -837,10 +852,12 @@ export class ObservatoryManager {
       ...(optionsOverride || {}),
     };
 
+    this.cancelRequested.delete(net.id);
+    const isCancelled = () => this.cancelRequested.has(net.id);
     const setProgress = (progress: number, stage: string) => {
       net.scanStatus = progress >= 100 ? 'idle' : 'scanning';
       net.scanProgress = progress;
-      net.scanStage = progress >= 100 ? undefined : stage;
+      net.scanStage = progress >= 100 ? undefined : isCancelled() ? 'Stopping after the current batch...' : stage;
       this.onScanProgress({ ...net });
     };
 
@@ -929,7 +946,9 @@ export class ObservatoryManager {
       // Local / Virtual / Custom CIDR sweep!
       const isWatchlist = Boolean(net.customTargets && net.customTargets.length > 0);
       const isBaselineScan = !net.lastScanAt;
-      const scanCidr = !isWatchlist && net.sourceIp && net.cidr.includes('/') ? smartScanCidr(net.sourceIp, net.cidr) : net.cidr;
+      // Adapter networks can be huge (corporate /16, Hyper-V /20); networks the user typed in are swept as given.
+      const scanCidr =
+        !isWatchlist && net.isSystemManaged && net.sourceIp && net.cidr.includes('/') ? smartScanCidr(net.sourceIp, net.cidr) : net.cidr;
       const targetIps = isWatchlist ? net.customTargets! : expandTargets(scanCidr, SCAN_ADDRESS_LIMIT);
 
       // Say so whenever the sweep covers less than the network's full range.
@@ -942,7 +961,7 @@ export class ObservatoryManager {
         }
         if (scoped && scoped.hostCount > targetIps.length) {
           limitNotes.push(
-            `Swept the first ${targetIps.length} of ${scoped.hostCount.toLocaleString('en-US')} addresses in ${scanCidr}. Split it into /23 or smaller networks to cover the rest.`,
+            `Swept the first ${targetIps.length.toLocaleString('en-US')} of ${scoped.hostCount.toLocaleString('en-US')} addresses in ${scanCidr}. Split it into /20 or smaller networks to cover the rest.`,
           );
         }
       }
@@ -985,45 +1004,59 @@ export class ObservatoryManager {
         }
       }
 
-      // Stage 2: Active L2 ARP Sweep (Win32 SendARP)
-      if (!isStealth && opts.useArp && (net.kind === 'local' || net.kind === 'virtual') && targetIps.length > 0) {
-        setProgress(35, `Running Win32 L2 ARP sweep across ${targetIps.length} addresses...`);
-        const arpResults = await this.native.arpSweep({
-          ips: targetIps.filter(isValidIpv4),
-          sourceIp,
-          concurrency: Math.min(64, opts.concurrency),
-        });
-        for (const a of arpResults) {
-          const rec = touch(a.ip, 'arp');
-          rec.mac = a.mac;
-          if (rec.rttMs === undefined && a.rttMs !== undefined) rec.rttMs = a.rttMs;
-        }
-      }
+      // Stages 2+3: active ARP (Win32 SendARP) and ICMP sweeps, in chunks so progress is live and the sweep can be stopped.
+      const doArp = !isStealth && opts.useArp && (net.kind === 'local' || net.kind === 'virtual') && targetIps.length > 0;
+      const doIcmp = !isStealth && opts.useIcmp && targetIps.length > 0;
+      let sweptCount = 0;
+      if (doArp || doIcmp) {
+        for (let start = 0; start < targetIps.length; start += SWEEP_CHUNK_SIZE) {
+          if (isCancelled()) break;
+          const chunk = targetIps.slice(start, start + SWEEP_CHUNK_SIZE);
+          const pct = 20 + Math.round((start / targetIps.length) * 55);
+          setProgress(
+            pct,
+            `Sweeping ${(start + 1).toLocaleString('en-US')}-${(start + chunk.length).toLocaleString('en-US')} of ${targetIps.length.toLocaleString('en-US')} addresses · ${foundIps.size} found`,
+          );
 
-      // Stage 3: Active Win32 ICMP Echo Sweep
-      if (!isStealth && opts.useIcmp && targetIps.length > 0) {
-        setProgress(58, `Running Win32 ICMP Echo sweep (${targetIps.length} targets)...`);
-        const icmpResults = await this.native.pingBatch({
-          targets: targetIps,
-          sourceIp,
-          timeoutMs: opts.icmpTimeoutMs,
-          payloadSize: opts.icmpPayloadSize,
-          ttl: opts.icmpTtl,
-          dontFragment: opts.icmpDontFragment,
-          concurrency: opts.concurrency,
-        });
-        for (const p of icmpResults) {
-          if (p.alive) {
-            const rec = touch(p.target, 'icmp');
-            rec.rttMs = p.rttMs;
-            rec.ttl = p.responderTtl;
+          if (doArp) {
+            const arpResults = await this.native.arpSweep({
+              ips: chunk.filter(isValidIpv4),
+              sourceIp,
+              concurrency: Math.min(64, opts.concurrency),
+            });
+            for (const a of arpResults) {
+              const rec = touch(a.ip, 'arp');
+              rec.mac = a.mac;
+              if (rec.rttMs === undefined && a.rttMs !== undefined) rec.rttMs = a.rttMs;
+            }
           }
+
+          if (doIcmp) {
+            const icmpResults = await this.native.pingBatch({
+              targets: chunk,
+              sourceIp,
+              timeoutMs: opts.icmpTimeoutMs,
+              payloadSize: opts.icmpPayloadSize,
+              ttl: opts.icmpTtl,
+              dontFragment: opts.icmpDontFragment,
+              concurrency: opts.concurrency,
+            });
+            for (const p of icmpResults) {
+              if (p.alive) {
+                const rec = touch(p.target, 'icmp');
+                rec.rttMs = p.rttMs;
+                rec.ttl = p.responderTtl;
+              }
+            }
+          }
+          sweptCount = start + chunk.length;
         }
       }
+      const cancelled = isCancelled();
 
       // Stage 4: NetBIOS + Reverse DNS + MAC refresh on discovered hosts
       const discoveredIpList = Array.from(foundIps.keys());
-      if (discoveredIpList.length > 0 && (opts.useReverseDns || opts.useNetbios)) {
+      if (!cancelled && discoveredIpList.length > 0 && (opts.useReverseDns || opts.useNetbios)) {
         setProgress(76, `Resolving hostnames & NetBIOS for ${discoveredIpList.length} hosts...`);
         const freshArp = await this.native.getArpTable().catch(() => []);
         const freshArpMap = new Map(freshArp.map((a) => [a.ip, a.mac]));
@@ -1051,7 +1084,7 @@ export class ObservatoryManager {
 
       // Stage 5: Optional TCP Port & Banner/TLS Inspection
       const portMap = new Map<string, HostRecord['ports']>();
-      if (!isStealth && opts.usePortScan && discoveredIpList.length > 0) {
+      if (!cancelled && !isStealth && opts.usePortScan && discoveredIpList.length > 0) {
         const ports =
           opts.portPreset === 'custom'
             ? opts.customPorts.length > 0
@@ -1062,6 +1095,7 @@ export class ObservatoryManager {
         setProgress(88, `Inspecting ${ports.length} TCP services & TLS certs across ${discoveredIpList.length} hosts...`);
         const batchSize = 8;
         for (let i = 0; i < discoveredIpList.length; i += batchSize) {
+          if (isCancelled()) break;
           const slice = discoveredIpList.slice(i, i + batchSize);
           await Promise.all(
             slice.map(async (ip) => {
@@ -1142,9 +1176,22 @@ export class ObservatoryManager {
         }
       }
 
-      net.lastScanAt = Date.now();
+      // A stopped baseline stays a baseline: the next full sweep is still silent about "new" devices.
+      if (!(cancelled && isBaselineScan)) net.lastScanAt = Date.now();
       this.db.saveNetwork(net);
       setProgress(100, 'Complete');
+
+      if (cancelled) {
+        this.alerts.emitEvent({
+          severity: 'info',
+          kind: 'scan_completed',
+          networkId: net.id,
+          title: `Discovery stopped on ${net.name}`,
+          detail: `Stopped after ${sweptCount.toLocaleString('en-US')} of ${targetIps.length.toLocaleString('en-US')} addresses. Kept ${foundIps.size} device(s) found so far (${newCount} new).`,
+        });
+        this.onStateMutated('hosts');
+        return { foundCount: foundIps.size, newCount, limitedNote, cancelled: true };
+      }
 
       this.alerts.emitEvent({
         severity: 'info',
@@ -1174,6 +1221,11 @@ export class ObservatoryManager {
       net.scanProgress = 0;
       net.scanStage = undefined;
       this.onScanProgress({ ...net });
+      if (isCancelled()) {
+        // The engine call that was in flight failed after the user pressed stop; nothing to report.
+        this.cancelRequested.delete(net.id);
+        return { foundCount: 0, newCount: 0, cancelled: true };
+      }
       this.alerts.emitEvent({
         severity: 'warning',
         kind: 'scan_completed',
@@ -1182,6 +1234,8 @@ export class ObservatoryManager {
         detail: err instanceof Error ? err.message : String(err),
       });
       throw err;
+    } finally {
+      this.cancelRequested.delete(net.id);
     }
   }
 

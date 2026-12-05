@@ -39,8 +39,13 @@ export interface OrbApi {
   }) => Promise<NetworkGroup>;
   updateNetwork: (id: string, patch: Partial<NetworkGroup>) => Promise<NetworkGroup | null>;
   deleteNetwork: (id: string) => Promise<boolean>;
-  scanNetwork: (networkId: string, options?: Partial<DiscoveryOptions>) => Promise<{ foundCount: number; newCount: number; limitedNote?: string }>;
+  scanNetwork: (
+    networkId: string,
+    options?: Partial<DiscoveryOptions>,
+  ) => Promise<{ foundCount: number; newCount: number; limitedNote?: string; cancelled?: boolean }>;
   scanAllNetworks: (options?: Partial<DiscoveryOptions>) => Promise<void>;
+  /** Stop a running sweep after its current batch; devices found so far are kept. */
+  cancelScan: (networkId: string) => Promise<boolean>;
 
   // Hosts
   addHost: (input: {
@@ -126,6 +131,7 @@ const api: OrbApi = {
   deleteNetwork: (id) => ipcRenderer.invoke('orb:network:delete', id),
   scanNetwork: (networkId, options) => ipcRenderer.invoke('orb:network:scan', networkId, options),
   scanAllNetworks: (options) => ipcRenderer.invoke('orb:network:scanAll', options),
+  cancelScan: (networkId) => ipcRenderer.invoke('orb:network:cancelScan', networkId),
 
   addHost: (input) => ipcRenderer.invoke('orb:host:add', input),
   updateHost: (id, patch) => ipcRenderer.invoke('orb:host:update', id, patch),

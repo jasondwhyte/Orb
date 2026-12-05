@@ -8,6 +8,7 @@ import {
   Plus,
   Radar,
   RefreshCw,
+  Square,
   Route,
   Settings,
   Shield,
@@ -189,14 +190,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          onScanNetwork(net.id);
+                          if (net.scanStatus === 'scanning') void window.orb.cancelScan(net.id);
+                          else onScanNetwork(net.id);
                         }}
-                        title={`Sweep ${net.name}`}
-                        className="p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-slate-500/20 transition-all cursor-pointer"
+                        title={net.scanStatus === 'scanning' ? `Stop sweeping ${net.name} (${net.scanProgress}%)` : `Sweep ${net.name}`}
+                        aria-label={net.scanStatus === 'scanning' ? `Stop sweeping ${net.name}` : `Sweep ${net.name}`}
+                        className={`p-1 rounded group-hover:opacity-100 hover:bg-slate-500/20 transition-all cursor-pointer ${
+                          net.scanStatus === 'scanning' ? 'opacity-100' : 'opacity-0'
+                        }`}
                       >
-                        <RefreshCw
-                          className={`w-3 h-3 ${net.scanStatus === 'scanning' ? 'animate-spin text-indigo-400 opacity-100' : ''}`}
-                        />
+                        {net.scanStatus === 'scanning' ? (
+                          <>
+                            <RefreshCw className="w-3 h-3 animate-spin text-indigo-400 group-hover:hidden" />
+                            <Square className="w-3 h-3 text-rose-400 hidden group-hover:block" />
+                          </>
+                        ) : (
+                          <RefreshCw className="w-3 h-3" />
+                        )}
                       </button>
                       <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--orb-text-muted)' }}>
                         <span className="text-emerald-400">{counts.online}</span>/{counts.total}

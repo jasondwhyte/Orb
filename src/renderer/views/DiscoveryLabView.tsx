@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Shield,
   Sliders,
+  Square,
   Trash2,
   Wifi,
 } from 'lucide-react';
@@ -407,15 +408,26 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    onClick={() => void window.orb.scanNetwork(net.id, buildScanOptions())}
-                    disabled={net.scanStatus === 'scanning'}
-                    className="h-7 px-2.5 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 hover:border-emerald-400/60 cursor-pointer disabled:opacity-60"
-                    style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
-                  >
-                    <Play className="w-3 h-3 text-emerald-400" />
-                    {net.scanStatus === 'scanning' ? `${net.scanProgress}%` : 'Sweep'}
-                  </button>
+                  {net.scanStatus === 'scanning' ? (
+                    <button
+                      onClick={() => void window.orb.cancelScan(net.id)}
+                      title="Stop this sweep after the current batch. Devices found so far are kept."
+                      className="h-7 px-2.5 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 hover:border-rose-400/60 cursor-pointer"
+                      style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+                    >
+                      <Square className="w-3 h-3 text-rose-400" />
+                      Stop · {net.scanProgress}%
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => void window.orb.scanNetwork(net.id, buildScanOptions())}
+                      className="h-7 px-2.5 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 hover:border-emerald-400/60 cursor-pointer"
+                      style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+                    >
+                      <Play className="w-3 h-3 text-emerald-400" />
+                      Sweep
+                    </button>
+                  )}
                   {!net.isSystemManaged && (
                     <button
                       onClick={() => void window.orb.deleteNetwork(net.id)}

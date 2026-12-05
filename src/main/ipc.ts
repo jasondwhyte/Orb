@@ -84,6 +84,7 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     observatory.scanNetwork(networkId, options),
   );
   handle('orb:network:scanAll', (_ev, options?: Partial<DiscoveryOptions>) => observatory.scanAllNetworks(options));
+  handle('orb:network:cancelScan', (_ev, networkId: unknown) => typeof networkId === 'string' && observatory.cancelScan(networkId));
 
   handle('orb:host:add', (_ev, raw: unknown) => {
     const input = validateHostInput(raw);

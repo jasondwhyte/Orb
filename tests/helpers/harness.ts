@@ -23,6 +23,11 @@ export class FakeNative {
   interfaces: NetworkAdapterInfo[] = [];
   failWith: string | null = null;
   pingedTargets: string[] = [];
+  /** Size of each pingBatch / arpSweep call, in order. */
+  pingBatchSizes: number[] = [];
+  arpSweepSizes: number[] = [];
+  /** Runs after each pingBatch call (e.g. to press "stop" mid-sweep). */
+  afterPingBatch: (() => void) | null = null;
 
   async getInterfaces(): Promise<NetworkAdapterInfo[]> {
     this.maybeFail();
@@ -36,13 +41,15 @@ export class FakeNative {
 
   async arpSweep(params: { ips: string[] }): Promise<NativeArpEntry[]> {
     this.maybeFail();
+    this.arpSweepSizes.push(params.ips.length);
     const wanted = new Set(params.ips);
     return this.arpSweepHits.filter((a) => wanted.has(a.ip));
   }
 
   async pingBatch(params: { targets: PingSpec[] }): Promise<NativePingResult[]> {
     this.maybeFail();
-    return params.targets.map((spec) => {
+    this.pingBatchSizes.push(params.targets.length);
+    const results = params.targets.map((spec): NativePingResult => {
       const target = typeof spec === 'string' ? spec : spec.target;
       const id = typeof spec === 'string' ? undefined : spec.id;
       this.pingedTargets.push(target);
@@ -62,6 +69,8 @@ export class FakeNative {
         timestamp: Date.now(),
       };
     });
+    this.afterPingBatch?.();
+    return results;
   }
 
   getStatus() {

@@ -1,10 +1,8 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import type { NetworkAdapterInfo, NetworkKind } from '@shared/types';
-import { expandTargets, parseCidr } from '@shared/cidr';
+import { expandTargets, parseCidr, SCAN_ADDRESS_LIMIT } from '@shared/cidr';
 import { friendlyIpcError, MAX_CUSTOM_TARGETS } from '@shared/validation';
-
-const SWEEP_LIMIT = 512;
 
 const COLORS = ['#22d3a7', '#38bdf8', '#a78bfa', '#f59e0b', '#fb7185', '#34d399', '#818cf8', '#f97316'];
 
@@ -33,8 +31,8 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
   const sizeHint =
     customCount > MAX_CUSTOM_TARGETS
       ? `Only the first ${MAX_CUSTOM_TARGETS} targets will be kept.`
-      : !customCount && parsedCidr && parsedCidr.hostCount > SWEEP_LIMIT
-        ? `This range has ${parsedCidr.hostCount.toLocaleString('en-US')} addresses. Each sweep covers the first ${SWEEP_LIMIT}; split it into /23 or smaller networks to cover it all.`
+      : !customCount && parsedCidr && parsedCidr.hostCount > SCAN_ADDRESS_LIMIT
+        ? `This range has ${parsedCidr.hostCount.toLocaleString('en-US')} addresses. Each sweep covers the first ${SCAN_ADDRESS_LIMIT.toLocaleString('en-US')}; split it into /20 or smaller networks to cover it all.`
         : null;
 
   const activeIps = adapters

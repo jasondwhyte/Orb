@@ -64,7 +64,8 @@ Orb only sends active traffic (ICMP/ARP sweeps, port scans) when you ask it to:
 - Networks found on your adapters start with **periodic sweeps off**. Turn them on per network in **Discovery Lab → Auto-Rescan**.
 - **Discovery on startup** is off by default (**Engine Options**). At launch Orb only reads the Windows ARP cache.
 - The default sweep profile does not port-scan; use **Deep Audit** or a custom profile for that.
-- A sweep covers at most 512 addresses. Larger ranges are cut, and an event says which part was covered. Adapter subnets larger than /23 are swept as the /24 around this PC.
+- A sweep covers at most 4,096 addresses (a /20). Larger ranges are cut, and an event says which part was covered. Adapter subnets larger than /22 are swept as the /24 around this PC; ranges you add yourself are swept as typed.
+- Sweeps run in batches of 256 addresses with a live count of devices found. **Stop** (Discovery Lab, or the sweep button in the sidebar) ends the sweep after the current batch and keeps what it found. A stopped first sweep still counts as the silent baseline.
 - The first sweep of a network is its baseline; "new device" alerts start from the next sweep.
 - Networks that appear while Orb is running (Wi-Fi, VPN, dock) are picked up automatically. Hosts on a network whose adapter is down are paused instead of being reported offline.
 

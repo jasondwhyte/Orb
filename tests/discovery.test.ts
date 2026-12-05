@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHarness, makeAdapter, OFFLINE_DISCOVERY, type Harness } from './helpers/harness';
+import { SCAN_ADDRESS_LIMIT } from '../src/shared/cidr';
 
 describe('ObservatoryManager discovery', () => {
   let h: Harness;
@@ -141,18 +142,80 @@ describe('ObservatoryManager discovery', () => {
   it('says so when a large range is only partly swept, once per network', async () => {
     const net = h.observatory.addNetwork({ name: 'Campus', kind: 'custom', cidr: '10.20.0.0/16' });
     const res = await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
-    expect(res.limitedNote).toMatch(/first 512 of 65,534 addresses in 10\.20\.0\.0\/16/);
-    expect(h.native.pingedTargets).toHaveLength(512);
+    expect(res.limitedNote).toMatch(/first 4,096 of 65,534 addresses in 10\.20\.0\.0\/16/);
+    expect(h.native.pingedTargets).toHaveLength(SCAN_ADDRESS_LIMIT);
 
     await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
     expect(h.eventsOfKind('scan_limited')).toHaveLength(1);
   });
 
-  it('explains when a big adapter subnet is narrowed to the /24 around this PC', async () => {
-    const net = h.observatory.addNetwork({ name: 'WSL', kind: 'virtual', cidr: '172.29.112.0/20', sourceIp: '172.29.120.5' });
+  it('sweeps large ranges in engine-sized chunks', async () => {
+    const net = h.observatory.addNetwork({ name: 'Lab', kind: 'local', cidr: '10.30.0.0/22' });
+    h.native.alive = new Set(['10.30.0.10', '10.30.3.200']);
+    const progress: string[] = [];
+    const obs = h.observatory as unknown as { onScanProgress: (n: { scanStage?: string }) => void };
+    const original = obs.onScanProgress;
+    obs.onScanProgress = (n) => {
+      if (n.scanStage) progress.push(n.scanStage);
+      original(n as never);
+    };
+
+    const res = await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(res.foundCount).toBe(2);
+    expect(res.cancelled).toBeUndefined();
+    expect(h.native.pingBatchSizes).toEqual([256, 256, 256, 254]);
+    expect(h.native.arpSweepSizes).toEqual([256, 256, 256, 254]);
+    expect(progress).toContain('Sweeping 769-1,022 of 1,022 addresses · 1 found');
+  });
+
+  it('stops a sweep between chunks and keeps what it found', async () => {
+    const net = h.observatory.addNetwork({ name: 'Lab', kind: 'local', cidr: '10.40.0.0/22' });
+    h.native.alive = new Set(['10.40.0.10', '10.40.1.20', '10.40.3.30']);
+    h.native.afterPingBatch = () => {
+      if (h.native.pingBatchSizes.length === 2) expect(h.observatory.cancelScan(net.id)).toBe(true);
+    };
+
+    const res = await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(res.cancelled).toBe(true);
+    expect(h.native.pingedTargets).toHaveLength(512);
+    expect(h.observatory.getHosts().map((x) => x.ip).sort()).toEqual(['10.40.0.10', '10.40.1.20']);
+    const stopped = h.eventsOfKind('scan_completed').at(-1)!;
+    expect(stopped.title).toBe('Discovery stopped on Lab');
+    expect(stopped.detail).toContain('Stopped after 512 of 1,022 addresses');
+
+    // A stopped baseline is still a baseline, so the next full sweep doesn't flood "new device" alerts.
+    const after = h.observatory.getNetworks().find((n) => n.id === net.id)!;
+    expect(after.lastScanAt).toBeUndefined();
+    expect(after.scanStatus).toBe('idle');
+    h.native.afterPingBatch = null;
+    const full = await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(full.cancelled).toBeUndefined();
+    expect(h.eventsOfKind('host_discovered')).toHaveLength(0);
+    expect(h.observatory.getHosts()).toHaveLength(3);
+  });
+
+  it('only stops a sweep that is running', () => {
+    const net = h.observatory.addNetwork({ name: 'Lab', kind: 'local', cidr: '10.50.0.0/24' });
+    expect(h.observatory.cancelScan(net.id)).toBe(false);
+    expect(h.observatory.cancelScan('missing')).toBe(false);
+  });
+
+  it('narrows a big adapter subnet to the /24 around this PC and says so', async () => {
+    h.native.interfaces = [makeAdapter({ address: '172.29.120.5', cidr: '172.29.112.0/20', name: 'vEthernet (WSL)', type: 'Ethernet' })];
+    await h.observatory.initialize();
+    const net = h.observatory.getNetworks().find((n) => n.cidr === '172.29.112.0/20')!;
+    expect(net.isSystemManaged).toBe(true);
     const res = await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
     expect(res.limitedNote).toContain('Swept only 172.29.120.0/24');
     expect(res.limitedNote).toContain('4,094 addresses');
+    expect(h.native.pingedTargets).toHaveLength(254);
+  });
+
+  it('sweeps a range the user typed in as given, even with a source adapter', async () => {
+    const net = h.observatory.addNetwork({ name: 'Lab /20', kind: 'custom', cidr: '172.29.112.0/20', sourceIp: '172.29.120.5' });
+    const res = await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(res.limitedNote).toBeUndefined();
+    expect(h.native.pingedTargets).toHaveLength(4094);
   });
 
   it('reports a failed sweep as an event instead of failing silently', async () => {
