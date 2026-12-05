@@ -111,6 +111,32 @@ test("switching devices with probe settings open shows the new device's values",
   expect(errors).toEqual([]);
 });
 
+test('Path Radar keeps your inputs across tabs and shares the source adapter', async ({ page }) => {
+  const errors = await openApp(page);
+  await page.keyboard.press('4');
+  const main = page.locator('main');
+  const tab = (name: RegExp) => main.getByRole('tab', { name });
+
+  await main.getByLabel('Source Adapter').first().selectOption('192.168.1.50');
+  await tab(/Path MTU/).click();
+  await expect(tab(/Path MTU/)).toHaveAttribute('aria-selected', 'true');
+  const mtuSource = main.getByLabel('Source Adapter').nth(1);
+  await expect(mtuSource).toHaveValue('192.168.1.50');
+  await main.getByLabel('Target IP or Hostname').fill('9.9.9.9');
+
+  await tab(/Workbench/).click();
+  await main.getByLabel('Ping target').fill('8.8.4.4');
+  await tab(/Path MTU/).click();
+  await expect(main.getByLabel('Target IP or Hostname')).toHaveValue('9.9.9.9');
+  await main.getByRole('button', { name: /Discover Path MTU/ }).click();
+  await tab(/Workbench/).click();
+  await expect(main.getByLabel('Ping target')).toHaveValue('8.8.4.4');
+
+  const mtu = (await calls(page)).filter(([n]) => n === 'runPathMtu');
+  expect(mtu).toEqual([['runPathMtu', [{ target: '9.9.9.9', sourceIp: '192.168.1.50', maxMtu: 1500 }]]]);
+  expect(errors).toEqual([]);
+});
+
 test('a running sweep can be stopped from Discovery Lab', async ({ page }) => {
   const errors = await openApp(page);
   await page.keyboard.press('3');
