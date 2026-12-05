@@ -445,6 +445,28 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
               )}
             </span>
 
+            {host.ipv6Addresses && host.ipv6Addresses.length > 0 && (
+              <>
+                <span style={{ color: 'var(--orb-text-dim)' }}>IPv6</span>
+                <span className="font-mono-tabular text-right flex flex-col items-end gap-0.5 min-w-0">
+                  {host.ipv6Addresses.map((ip) => (
+                    <span key={ip} className="flex items-center gap-1 max-w-full">
+                      <span className="truncate" title={ip}>
+                        {ip}
+                      </span>
+                      <button
+                        onClick={() => copyText(`v6-${ip}`, ip)}
+                        aria-label={`Copy ${ip}`}
+                        className="p-0.5 hover:bg-slate-500/20 rounded cursor-pointer shrink-0"
+                      >
+                        {copiedKey === `v6-${ip}` ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      </button>
+                    </span>
+                  ))}
+                </span>
+              </>
+            )}
+
             <span style={{ color: 'var(--orb-text-dim)' }}>OUI Vendor</span>
             <span className="truncate text-right">{host.vendor || 'Unknown'}</span>
 

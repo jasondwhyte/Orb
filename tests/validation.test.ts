@@ -21,6 +21,8 @@ describe('input validation', () => {
     expect(isValidHostTarget('a b')).toBe(false);
     expect(isValidHostTarget('host;calc.exe')).toBe(false);
     expect(isValidHostTarget('-rf')).toBe(false);
+    expect(isValidHostTarget('2606:4700:4700::1111')).toBe(true);
+    expect(isValidHostTarget('fe80::1%12')).toBe(true);
   });
 
   it('validates new networks', () => {
@@ -59,7 +61,7 @@ describe('input validation', () => {
       tags: ['dns'],
       probe: { mode: 'dns', dnsQueryDomain: 'google.com' },
     });
-    expect(() => validateHostInput({ networkId: 'net-wan', ip: 'http://x' })).toThrow('IPv4 address or hostname');
+    expect(() => validateHostInput({ networkId: 'net-wan', ip: 'http://x' })).toThrow('IPv4 or IPv6 address, or a hostname');
     const patch = validateHostPatch({ alias: 'Printer', stats: { sent: 0 }, ip: '6.6.6.6', deviceClass: 'printer' });
     expect(patch).toEqual({ alias: 'Printer', deviceClass: 'printer' });
     expect(() => validateHostPatch({ deviceClass: 'toaster' })).toThrow('Device type');
@@ -101,6 +103,8 @@ describe('diagnostic input validation', () => {
     expect(() => v.validateTraceParams({ target: '-oProxyCommand=x' })).toThrow('Target must be');
     expect(() => v.validatePathMtuParams({ target: 'example.com', maxMtu: 100 })).toThrow('Max MTU');
     expect(v.validatePathMtuParams({ target: 'example.com' })).toMatchObject({ target: 'example.com' });
+    expect(() => v.validatePathMtuParams({ target: '2001:db8::1' })).toThrow('IPv4 only');
+    expect(v.validateTraceParams({ target: '2001:db8::1' })).toMatchObject({ target: '2001:db8::1' });
   });
 
   it('validates URLs, port lists, WoL and DNS benchmark input', async () => {

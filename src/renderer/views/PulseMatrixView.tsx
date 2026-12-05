@@ -117,7 +117,7 @@ export const PulseMatrixView: React.FC<PulseMatrixViewProps> = ({
       if (selectedNetworkId && h.networkId !== selectedNetworkId) return false;
       if (statusFilter !== 'all' && h.status !== statusFilter) return false;
       if (q) {
-        const hay = [h.ip, h.alias, h.hostname, h.mac, h.vendor, h.probe.mode, ...h.tags]
+        const hay = [h.ip, ...(h.ipv6Addresses ?? []), h.alias, h.hostname, h.mac, h.vendor, h.probe.mode, ...h.tags]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();

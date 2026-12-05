@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHarness, makeAdapter, OFFLINE_DISCOVERY, type Harness } from './helpers/harness';
 import { SCAN_ADDRESS_LIMIT } from '../src/shared/cidr';
+import { MAX_IPV6_PER_HOST } from '../src/main/discovery/manager';
 
 describe('ObservatoryManager discovery', () => {
   let h: Harness;
@@ -216,6 +217,71 @@ describe('ObservatoryManager discovery', () => {
     const res = await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
     expect(res.limitedNote).toBeUndefined();
     expect(h.native.pingedTargets).toHaveLength(4094);
+  });
+
+  describe('IPv6 neighbours', () => {
+    const v6 = (ip: string, mac: string | null, state: 'reachable' | 'stale' | 'incomplete' = 'reachable') => ({
+      ip,
+      scopedIp: ip.startsWith('fe80') ? `${ip}%12` : ip,
+      family: 6 as const,
+      mac,
+      interfaceIndex: 12,
+      state,
+      isRouter: false,
+    });
+
+    it('attaches IPv6 addresses to the device with that MAC, global first, without sending traffic', async () => {
+      const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.80.0/24' });
+      const { host } = h.observatory.upsertHost(net.id, '192.168.80.20', { mac: 'aa:bb:cc:00:00:20', discoveredBy: ['arp'] });
+      h.native.neighborTable = [
+        v6('fe80::1c2:3ff:fe04:520', 'AA:BB:CC:00:00:20'),
+        v6('2001:db8::20', 'AA:BB:CC:00:00:20', 'stale'),
+        v6('fd00::20', 'AA:BB:CC:00:00:20'),
+        v6('2001:db8::99', 'AA:BB:CC:00:00:20', 'incomplete'), // not confirmed: skipped
+        v6('ff02::1:ff04:520', '33:33:FF:04:05:20'), // multicast: skipped
+        v6('2001:db8::77', 'AA:BB:CC:00:00:77'), // unknown device: not created
+      ];
+
+      expect(await h.observatory.attachIpv6Neighbors()).toBe(1);
+      expect(h.observatory.getHost(host.id)!.ipv6Addresses).toEqual(['2001:db8::20', 'fd00::20', 'fe80::1c2:3ff:fe04:520']);
+      expect(h.observatory.getHosts()).toHaveLength(1);
+      expect(h.native.pingedTargets).toHaveLength(0);
+
+      // Nothing changed: no write, no state broadcast.
+      expect(await h.observatory.attachIpv6Neighbors()).toBe(0);
+    });
+
+    it('keeps the newest addresses first and drops the oldest past the cap', async () => {
+      const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.81.0/24' });
+      const { host } = h.observatory.upsertHost(net.id, '192.168.81.20', { mac: 'AA:BB:CC:00:01:20', discoveredBy: ['arp'] });
+      for (let day = 1; day <= 8; day++) {
+        h.native.neighborTable = [v6(`2001:db8::${day}`, 'AA:BB:CC:00:01:20')];
+        await h.observatory.attachIpv6Neighbors();
+      }
+      const list = h.observatory.getHost(host.id)!.ipv6Addresses!;
+      expect(list).toHaveLength(MAX_IPV6_PER_HOST);
+      expect(list[0]).toBe('2001:db8::8');
+      expect(list).not.toContain('2001:db8::1');
+    });
+
+    it('skips a MAC shared by several devices, and engines without the command', async () => {
+      const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.82.0/24' });
+      h.observatory.upsertHost(net.id, '192.168.82.30', { mac: 'AA:BB:CC:00:02:00', discoveredBy: ['arp'] });
+      h.observatory.upsertHost(net.id, '192.168.82.31', { mac: 'AA:BB:CC:00:02:00', discoveredBy: ['arp'] });
+      h.native.neighborTable = [v6('2001:db8::30', 'AA:BB:CC:00:02:00')];
+      expect(await h.observatory.attachIpv6Neighbors()).toBe(0);
+
+      h.native.neighborTable = null;
+      expect(await h.observatory.attachIpv6Neighbors()).toBe(0);
+    });
+
+    it('picks up IPv6 addresses at the end of a sweep', async () => {
+      const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.83.0/24' });
+      h.native.arpSweepHits = [{ ip: '192.168.83.40', mac: 'AA:BB:CC:00:03:40' }];
+      h.native.neighborTable = [v6('2001:db8::40', 'AA:BB:CC:00:03:40')];
+      await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+      expect(h.observatory.getHosts().find((x) => x.ip === '192.168.83.40')!.ipv6Addresses).toEqual(['2001:db8::40']);
+    });
   });
 
   it('reports a failed sweep as an event instead of failing silently', async () => {

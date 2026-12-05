@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import readline from 'node:readline';
 import type {
   NativeArpEntry,
+  NativeNeighborEntry,
   NativePingResult,
   NetworkAdapterInfo,
   PathMtuResult,
@@ -248,6 +249,11 @@ export class NativeBridge {
 
   public getArpTable(): Promise<NativeArpEntry[]> {
     return this.call('arpTable', {}, 8000);
+  }
+
+  /** Windows neighbour cache (GetIpNetTable2). family 6 by default; 4, or 0 for both. */
+  public neighbors(params: { family?: 0 | 4 | 6 } = {}): Promise<NativeNeighborEntry[]> {
+    return this.call('neighbors', params, 8000);
   }
 
   public ping(params: {

@@ -130,7 +130,7 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
               required
               value={ip}
               onChange={(e) => setIp(e.target.value)}
-              placeholder={mode === 'http' ? 'api.example.com' : '192.168.50.1 or 1.1.1.1'}
+              placeholder={mode === 'http' ? 'api.example.com' : '192.168.50.1, 1.1.1.1 or 2606:4700:4700::1111'}
               className="w-full h-9 px-3 rounded-lg border text-xs font-mono-tabular outline-none focus:border-cyan-400"
               style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
             />

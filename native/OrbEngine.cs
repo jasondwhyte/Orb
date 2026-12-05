@@ -102,6 +102,20 @@ namespace Orb.Native
         [DllImport("iphlpapi.dll", SetLastError = true)]
         private static extern int GetIpNetTable(IntPtr pIpNetTable, ref int pdwSize, bool bOrder);
 
+        // Neighbour cache for IPv4 and IPv6 (Vista+). Rows are MIB_IPNET_ROW2, read by offset below.
+        [DllImport("iphlpapi.dll")]
+        private static extern int GetIpNetTable2(ushort family, out IntPtr table);
+
+        [DllImport("iphlpapi.dll")]
+        private static extern void FreeMibTable(IntPtr memory);
+
+        private const ushort AF_UNSPEC = 0;
+        private const ushort AF_INET = 2;
+        private const ushort AF_INET6 = 23;
+        // MIB_IPNET_ROW2 on x64: SOCKADDR_INET(28) IfIndex(4) Luid(8) Phys[32] PhysLen(4) State(4) Flags(1+3) Reach(4) = 88.
+        private const int IPNET_ROW2_SIZE = 88;
+        private const int IPNET_TABLE2_ROWS_OFFSET = 8;
+
         private const byte IP_FLAG_DF = 0x02;
 
         public static int Main(string[] args)
@@ -208,6 +222,9 @@ namespace Orb.Native
                         break;
                     case "pathMtu":
                         result = CmdPathMtu(p);
+                        break;
+                    case "neighbors":
+                        result = CmdNeighbors(p);
                         break;
                     default:
                         return MakeError(id, "Unknown command: " + cmd);
@@ -463,7 +480,11 @@ namespace Orb.Native
             bool dontFragment,
             int tos)
         {
-            IPAddress destAddr = ResolveIPv4(target);
+            IPAddress destAddr = ResolvePingTarget(target);
+            if (destAddr != null && destAddr.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                return ExecuteSinglePing6(target, destAddr, timeoutMs, payloadSize, ttl);
+            }
             if (destAddr == null)
             {
                 return new Dictionary<string, object>
@@ -615,6 +636,79 @@ namespace Orb.Native
                 Marshal.FreeHGlobal(replyBuf);
                 IcmpCloseHandle(icmpHandle);
             }
+        }
+
+        /// <summary>
+        /// IPv6 echo through the managed Ping class (Icmp6SendEcho2 underneath). The source address
+        /// cannot be pinned here; Windows picks it by route. Timing still uses the Stopwatch.
+        /// </summary>
+        private static Dictionary<string, object> ExecuteSinglePing6(string target, IPAddress destAddr, int timeoutMs, int payloadSize, int hopLimit)
+        {
+            if (payloadSize < 0) payloadSize = 0;
+            if (payloadSize > 65000) payloadSize = 65000;
+            if (hopLimit < 1) hopLimit = 1;
+            if (hopLimit > 255) hopLimit = 255;
+            if (timeoutMs < 50) timeoutMs = 50;
+            if (timeoutMs > 15000) timeoutMs = 15000;
+
+            byte[] payload = new byte[payloadSize];
+            for (int i = 0; i < payloadSize; i++)
+            {
+                payload[i] = (byte)('a' + (i % 23));
+            }
+
+            int statusCode;
+            string responderIp = null;
+            double? rttValue = null;
+            object kernelRtt = null;
+            int bytes = 0;
+            try
+            {
+                using (var pinger = new Ping())
+                {
+                    long startTicks = Stopwatch.GetTimestamp();
+                    PingReply reply = pinger.Send(destAddr, timeoutMs, payload, new PingOptions(hopLimit, false));
+                    double preciseMs = Math.Round(((Stopwatch.GetTimestamp() - startTicks) * 1000.0) / Stopwatch.Frequency, 2);
+                    statusCode = (int)reply.Status;
+                    if (reply.Address != null && !reply.Address.Equals(IPAddress.IPv6Any))
+                    {
+                        responderIp = reply.Address.ToString();
+                    }
+                    if (reply.Status == IPStatus.Success || IsHopLimitExpired(statusCode))
+                    {
+                        rttValue = preciseMs;
+                        kernelRtt = (int)reply.RoundtripTime;
+                    }
+                    if (reply.Buffer != null) bytes = reply.Buffer.Length;
+                }
+            }
+            catch (Exception ex)
+            {
+                // PingException (no route, bad scope) and friends: report a failed probe, never fail the whole batch.
+                statusCode = 11050;
+                Console.Error.WriteLine("ping6 " + target + ": " + (ex.InnerException != null ? ex.InnerException.Message : ex.Message));
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "target", target },
+                { "resolvedIp", destAddr.ToString() },
+                { "alive", statusCode == 0 },
+                { "status", MapIpStatus((uint)statusCode) },
+                { "statusCode", statusCode },
+                { "rttMs", rttValue },
+                { "kernelRttMs", kernelRtt },
+                { "responderIp", responderIp },
+                { "responderTtl", null },
+                { "bytes", bytes },
+                { "timestamp", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
+            };
+        }
+
+        /// <summary>IPv4 reports TTL expiry as 11013; IPv6 hop-limit expiry can also surface as TimeExceeded (11041).</summary>
+        private static bool IsHopLimitExpired(int statusCode)
+        {
+            return statusCode == 11013 || statusCode == 11041;
         }
 
         private static Dictionary<string, object> CmdPing(Dictionary<string, object> p)
@@ -782,7 +876,7 @@ namespace Orb.Native
             int timeoutMs = Math.Max(200, Math.Min(5000, GetInt(p, "timeoutMs", 1200)));
             int payloadSize = GetInt(p, "payloadSize", 32);
 
-            IPAddress destAddr = ResolveIPv4(target);
+            IPAddress destAddr = ResolvePingTarget(target);
             if (destAddr == null)
             {
                 return new Dictionary<string, object>
@@ -956,6 +1050,120 @@ namespace Orb.Native
             };
         }
 
+        /// <summary>An IPv4 or IPv6 literal (with optional %scope), or a name: IPv4 answers win, IPv6 if that is all there is.</summary>
+        private static IPAddress ResolvePingTarget(string target)
+        {
+            if (string.IsNullOrWhiteSpace(target)) return null;
+            string t = target.Trim();
+            if (t.StartsWith("[") && t.EndsWith("]")) t = t.Substring(1, t.Length - 2);
+            IPAddress parsed;
+            if (IPAddress.TryParse(t, out parsed))
+            {
+                if (parsed.AddressFamily == AddressFamily.InterNetwork || parsed.AddressFamily == AddressFamily.InterNetworkV6) return parsed;
+                return null;
+            }
+
+            IPAddress v4 = ResolveIPv4(t);
+            if (v4 != null) return v4;
+            try
+            {
+                foreach (var a in Dns.GetHostAddresses(t))
+                {
+                    if (a.AddressFamily == AddressFamily.InterNetworkV6) return a;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static List<Dictionary<string, object>> CmdNeighbors(Dictionary<string, object> p)
+        {
+            int familyParam = GetInt(p, "family", 6);
+            ushort family = familyParam == 4 ? AF_INET : (familyParam == 6 ? AF_INET6 : AF_UNSPEC);
+            var list = new List<Dictionary<string, object>>();
+            IntPtr table;
+            int rc = GetIpNetTable2(family, out table);
+            if (rc != 0)
+            {
+                throw new InvalidOperationException("GetIpNetTable2 failed with code " + rc);
+            }
+
+            try
+            {
+                int count = Marshal.ReadInt32(table, 0);
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr row = new IntPtr(table.ToInt64() + IPNET_TABLE2_ROWS_OFFSET + (long)i * IPNET_ROW2_SIZE);
+                    ushort rowFamily = (ushort)Marshal.ReadInt16(row, 0);
+                    IPAddress ip;
+                    if (rowFamily == AF_INET6)
+                    {
+                        byte[] addr = new byte[16];
+                        Marshal.Copy(new IntPtr(row.ToInt64() + 8), addr, 0, 16);
+                        long scope = (uint)Marshal.ReadInt32(row, 24);
+                        ip = new IPAddress(addr, scope);
+                    }
+                    else if (rowFamily == AF_INET)
+                    {
+                        byte[] addr = new byte[4];
+                        Marshal.Copy(new IntPtr(row.ToInt64() + 4), addr, 0, 4);
+                        ip = new IPAddress(addr);
+                    }
+                    else
+                    {
+                        continue;
+                    }
+
+                    int ifIndex = Marshal.ReadInt32(row, 28);
+                    int physLen = Math.Max(0, Math.Min(32, Marshal.ReadInt32(row, 72)));
+                    int state = Marshal.ReadInt32(row, 76);
+                    byte flags = Marshal.ReadByte(row, 80);
+                    string mac = null;
+                    if (physLen == 6)
+                    {
+                        byte[] phys = new byte[6];
+                        Marshal.Copy(new IntPtr(row.ToInt64() + 40), phys, 0, 6);
+                        mac = FormatMac(phys);
+                        if (mac == "00:00:00:00:00:00") mac = null;
+                    }
+
+                    // Without the zone the address is ambiguous for link-local; keep both forms.
+                    string ipText = ip.ToString();
+                    int pct = ipText.IndexOf('%');
+                    list.Add(new Dictionary<string, object>
+                    {
+                        { "ip", pct >= 0 ? ipText.Substring(0, pct) : ipText },
+                        { "scopedIp", ipText },
+                        { "family", rowFamily == AF_INET6 ? 6 : 4 },
+                        { "mac", mac },
+                        { "interfaceIndex", ifIndex },
+                        { "state", MapNeighborState(state) },
+                        { "isRouter", (flags & 0x01) != 0 }
+                    });
+                }
+            }
+            finally
+            {
+                FreeMibTable(table);
+            }
+            return list;
+        }
+
+        private static string MapNeighborState(int state)
+        {
+            switch (state)
+            {
+                case 0: return "unreachable";
+                case 1: return "incomplete";
+                case 2: return "probe";
+                case 3: return "delay";
+                case 4: return "stale";
+                case 5: return "reachable";
+                case 6: return "permanent";
+                default: return "unknown";
+            }
+        }
+
         private static IPAddress ResolveIPv4(string target)
         {
             if (string.IsNullOrWhiteSpace(target)) return null;
@@ -1049,6 +1257,12 @@ namespace Orb.Native
                 case 11015: return "ParamProblem";
                 case 11016: return "SourceQuench";
                 case 11018: return "BadDestination";
+                case 11040: return "DestUnreachable";
+                case 11041: return "TimeExceeded";
+                case 11042: return "BadHeader";
+                case 11043: return "UnrecognizedNextHeader";
+                case 11044: return "IcmpError";
+                case 11045: return "DestScopeMismatch";
                 case 11050: return "GeneralFailure";
                 default: return "Status_" + code;
             }

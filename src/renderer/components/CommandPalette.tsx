@@ -181,7 +181,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     const matchedHosts = hosts.filter((h) => {
       if (!q) return h.pinned || h.status !== 'unknown';
-      const hay = [h.ip, h.alias, h.hostname, h.mac, h.vendor, h.osGuess, ...h.tags, ...h.ports.map((p) => String(p.port))]
+      const hay = [h.ip, ...(h.ipv6Addresses ?? []), h.alias, h.hostname, h.mac, h.vendor, h.osGuess, ...h.tags, ...h.ports.map((p) => String(p.port))]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();

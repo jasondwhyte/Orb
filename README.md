@@ -71,6 +71,12 @@ Orb only sends active traffic (ICMP/ARP sweeps, port scans) when you ask it to:
 
 Upgrading from 0.1.0 turns off the old defaults (10-minute sweeps on adapter networks, discovery at startup) once; intervals you changed yourself are kept.
 
+### IPv6
+
+- Monitors, ad-hoc pings and traceroutes accept IPv6 addresses (and names that only have IPv6 addresses). Windows picks the IPv6 source address; the source-adapter option applies to IPv4 only.
+- Orb reads the Windows IPv6 neighbour cache every minute and after each sweep, and lists each device's IPv6 addresses (global first) under **Fingerprint & Identity**. This is passive: matching is by MAC, and a MAC shared by several devices is skipped.
+- Sweeps and Path MTU discovery are IPv4-only. An IPv6 subnet is too large to sweep.
+
 ### Security model
 
 The UI runs in a sandboxed renderer and only talks to the main process through the `window.orb` bridge.

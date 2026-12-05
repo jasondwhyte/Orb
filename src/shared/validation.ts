@@ -3,7 +3,7 @@
  * Each function returns a cleaned copy or throws an Error whose message is safe to show to the user.
  */
 import type { AlertRule, AppSettings, DeviceClass, HostRecord, NetworkGroup, NetworkKind, ProbeConfig, ProbeMode } from './types';
-import { isValidIpv4, parseCidr } from './cidr';
+import { isValidIpv4, isValidIpv6, parseCidr } from './cidr';
 
 export const MAX_NAME_LENGTH = 80;
 export const MAX_CUSTOM_TARGETS = 512;
@@ -29,10 +29,10 @@ export function isValidHostname(value: string): boolean {
   return HOSTNAME_RE.test(value) && !/^\d+(\.\d+)*$/.test(value);
 }
 
-/** An IPv4 address or a DNS name. */
+/** An IPv4 or IPv6 address, or a DNS name. */
 export function isValidHostTarget(value: string): boolean {
   const v = value.trim();
-  return isValidIpv4(v) || isValidHostname(v);
+  return isValidIpv4(v) || isValidIpv6(v) || isValidHostname(v);
 }
 
 function cleanName(value: unknown, label: string): string {
@@ -185,7 +185,7 @@ export function validateHostInput(input: unknown): HostInput {
   if (!input || typeof input !== 'object') fail('Monitor details are missing');
   const raw = input as Record<string, unknown>;
   if (typeof raw.networkId !== 'string' || !raw.networkId) fail('Choose a network for this monitor');
-  if (typeof raw.ip !== 'string' || !isValidHostTarget(raw.ip)) fail('Target must be an IPv4 address or hostname');
+  if (typeof raw.ip !== 'string' || !isValidHostTarget(raw.ip)) fail('Target must be an IPv4 or IPv6 address, or a hostname');
   const alias = raw.alias === undefined || raw.alias === '' ? undefined : cleanName(raw.alias, 'Alias');
   const hostname = raw.hostname === undefined || raw.hostname === '' ? undefined : cleanName(raw.hostname, 'Hostname');
   return {
@@ -277,7 +277,7 @@ export function validateAlertRule(rule: unknown): AlertRule {
 }
 
 function requireTarget(value: unknown): string {
-  if (typeof value !== 'string' || !isValidHostTarget(value)) fail('Target must be an IPv4 address or a host name');
+  if (typeof value !== 'string' || !isValidHostTarget(value)) fail('Target must be an IPv4 or IPv6 address, or a host name');
   return value.trim();
 }
 
@@ -334,6 +334,7 @@ export function validateTraceParams(raw: unknown): TraceParams {
 
 export function validatePathMtuParams(raw: unknown): { target: string; sourceIp?: string; maxMtu?: number } {
   const p = paramsObject(raw);
+  if (typeof p.target === 'string' && isValidIpv6(p.target)) fail('Path MTU discovery works over IPv4 only for now');
   return {
     target: requireTarget(p.target),
     sourceIp: optionalIpv4(p.sourceIp, 'Source address'),

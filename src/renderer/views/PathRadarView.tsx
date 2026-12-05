@@ -238,7 +238,7 @@ export const PathRadarView: React.FC<PathRadarViewProps> = ({ adapters, traceSta
               <input
                 value={traceTarget}
                 onChange={(e) => setTraceTarget(e.target.value)}
-                placeholder="1.1.1.1, github.com, or any LAN/VPN target"
+                placeholder="1.1.1.1, 2606:4700:4700::1111, github.com, or any LAN/VPN target"
                 className="w-full h-9 px-3 rounded-lg border text-xs font-mono-tabular outline-none focus:border-cyan-400"
                 style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
               />

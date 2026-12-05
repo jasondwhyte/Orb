@@ -128,4 +128,17 @@ describe('IPC gate', () => {
       error: expect.stringContaining('Broadcast address'),
     });
   });
+
+  it('opens IPv6 web targets in brackets and refuses tools that cannot take them', async () => {
+    register();
+    const { shell } = await import('electron');
+    await handlers.get('orb:win:launchTool')!(trusted, { tool: 'https', target: '2001:db8::1', port: 8443 });
+    expect(shell.openExternal).toHaveBeenCalledWith('https://[2001:db8::1]:8443');
+    await expect(Promise.resolve(handlers.get('orb:win:launchTool')!(trusted, { tool: 'smb', target: '2001:db8::1' }))).resolves.toMatchObject({
+      ok: false,
+    });
+    await expect(Promise.resolve(handlers.get('orb:win:launchTool')!(trusted, { tool: 'http', target: 'fe80::1%12' }))).resolves.toMatchObject({
+      ok: false,
+    });
+  });
 });

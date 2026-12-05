@@ -147,7 +147,8 @@ export interface HostRecord {
   id: string;
   networkId: string;
   ip: string;
-  ipv6?: string;
+  /** IPv6 addresses seen for this device's MAC in the Windows neighbour cache, most useful first. */
+  ipv6Addresses?: string[];
   mac?: string;
   previousMacs?: string[];
   /** Addresses this device used before (DHCP changes), newest last. */
@@ -472,6 +473,18 @@ export interface NativeArpEntry {
   interfaceIndex?: number;
   type?: string;
   rttMs?: number;
+}
+
+export interface NativeNeighborEntry {
+  /** Address without the zone suffix. */
+  ip: string;
+  /** Address with its zone (fe80::1%12) when it has one. */
+  scopedIp: string;
+  family: 4 | 6;
+  mac: string | null;
+  interfaceIndex: number;
+  state: 'unreachable' | 'incomplete' | 'probe' | 'delay' | 'stale' | 'reachable' | 'permanent' | 'unknown';
+  isRouter: boolean;
 }
 
 export interface ExportRequest {

@@ -10,7 +10,7 @@ import { AlertEngine } from '../../src/main/monitoring/alerts';
 import { ObservatoryManager } from '../../src/main/discovery/manager';
 import { MonitorScheduler } from '../../src/main/monitoring/scheduler';
 import type { NativeBridge } from '../../src/main/nativeBridge';
-import type { DiscoveryOptions, NativeArpEntry, NativePingResult, NetworkAdapterInfo, OrbEvent } from '../../src/shared/types';
+import type { DiscoveryOptions, NativeArpEntry, NativeNeighborEntry, NativePingResult, NetworkAdapterInfo, OrbEvent } from '../../src/shared/types';
 
 type PingSpec = string | { id?: string; target: string };
 
@@ -20,6 +20,8 @@ export class FakeNative {
   rttMs = new Map<string, number>();
   arpTable: NativeArpEntry[] = [];
   arpSweepHits: NativeArpEntry[] = [];
+  /** IPv6 neighbour cache; null makes the call fail like an older engine without the command. */
+  neighborTable: NativeNeighborEntry[] | null = [];
   interfaces: NetworkAdapterInfo[] = [];
   failWith: string | null = null;
   pingedTargets: string[] = [];
@@ -37,6 +39,13 @@ export class FakeNative {
   async getArpTable(): Promise<NativeArpEntry[]> {
     this.maybeFail();
     return structuredClone(this.arpTable);
+  }
+
+  async neighbors(params: { family?: 0 | 4 | 6 } = {}): Promise<NativeNeighborEntry[]> {
+    this.maybeFail();
+    if (this.neighborTable === null) throw new Error('Unknown command: neighbors');
+    const fam = params.family ?? 6;
+    return structuredClone(this.neighborTable.filter((n) => fam === 0 || n.family === fam));
   }
 
   async arpSweep(params: { ips: string[] }): Promise<NativeArpEntry[]> {

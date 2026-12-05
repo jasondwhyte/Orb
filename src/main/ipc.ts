@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import type { BootstrapState, DiscoveryOptions, ExportRequest } from '../shared/types';
-import { isValidIpv4 } from '../shared/cidr';
+import { isValidIpv4, isValidIpv6 } from '../shared/cidr';
 import {
   validateAlertRule,
   validateHostInput,
@@ -221,7 +221,12 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
 
   handle('orb:win:launchTool', async (_ev, params: { tool: 'rdp' | 'ssh' | 'smb' | 'http' | 'https'; target: string; port?: number }) => {
     const target = typeof params?.target === 'string' ? params.target.trim() : '';
-    if (!isSafeHostTarget(target)) {
+    // IPv6 literals only for tools that take one as-is; Explorer and mstsc don't. No zone ids: they'd need escaping.
+    const v6 = isValidIpv6(target) && !target.includes('%');
+    if (v6 && !['http', 'https', 'ssh'].includes(params.tool)) {
+      return { ok: false, error: `${params.tool.toUpperCase()} doesn't take IPv6 addresses here; use the IPv4 address or name` };
+    }
+    if (!v6 && !isSafeHostTarget(target)) {
       return { ok: false, error: 'Invalid host target' };
     }
     if (params.port !== undefined && !(Number.isInteger(params.port) && params.port >= 1 && params.port <= 65535)) {
@@ -231,7 +236,7 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     try {
       if (params.tool === 'http' || params.tool === 'https') {
         const portSuffix = params.port && params.port !== 80 && params.port !== 443 ? `:${params.port}` : '';
-        await shell.openExternal(`${params.tool}://${target}${portSuffix}`);
+        await shell.openExternal(`${params.tool}://${v6 ? `[${target}]` : target}${portSuffix}`);
         return { ok: true };
       }
       if (params.tool === 'rdp') {

@@ -4,6 +4,7 @@ import type {
   DiscoveryOptions,
   HostRecord,
   HostStats,
+  NativeNeighborEntry,
   NetworkAdapterInfo,
   NetworkGroup,
   NetworkKind,
@@ -11,7 +12,7 @@ import type {
   ProbeConfig,
   SnapshotDiff,
 } from '../../shared/types';
-import { expandTargets, ipInCidr, isApipaIpv4, isTailscaleIp, isValidIpv4, parseCidr, SCAN_ADDRESS_LIMIT, smartScanCidr } from '../../shared/cidr';
+import { expandTargets, ipInCidr, ipv6Rank, isApipaIpv4, isTailscaleIp, isValidIpv4, parseCidr, SCAN_ADDRESS_LIMIT, smartScanCidr } from '../../shared/cidr';
 import { inferDeviceClass, lookupVendor } from '../../shared/oui';
 import type { NativeBridge } from '../nativeBridge';
 import type { OrbDatabase } from '../storage/database';
@@ -28,6 +29,9 @@ export { SCAN_ADDRESS_LIMIT };
 
 /** Addresses per engine call. Keeps each call well inside the bridge timeout and lets a sweep be stopped between chunks. */
 export const SWEEP_CHUNK_SIZE = 256;
+
+/** IPv6 addresses kept per device. Privacy addresses rotate, so older ones drop off the end. */
+export const MAX_IPV6_PER_HOST = 6;
 
 export interface ScanResult {
   foundCount: number;
@@ -187,6 +191,7 @@ export class ObservatoryManager {
     // OS already keeps; it sends no traffic.
     this.arpReconcileTimer = setInterval(() => {
       void this.reconcileFromArpCache();
+      void this.attachIpv6Neighbors();
     }, 60_000);
 
     // Schedule periodic auto-scans for configured networks
@@ -469,6 +474,59 @@ export class ObservatoryManager {
     return moved;
   }
 
+  /**
+   * Record each device's IPv6 addresses from the Windows neighbour cache, matched by MAC. Passive: sends nothing.
+   * A MAC shared by several records (Wi-Fi extender, proxy ARP) can't say whose address it is, so it is skipped.
+   */
+  public async attachIpv6Neighbors(): Promise<number> {
+    let rows: NativeNeighborEntry[];
+    try {
+      rows = await this.native.neighbors({ family: 6 });
+    } catch {
+      return 0; // older engine without the command, or engine offline
+    }
+
+    const seenByMac = new Map<string, Set<string>>();
+    for (const r of rows) {
+      if (r.family !== 6 || !r.mac || r.state === 'unreachable' || r.state === 'incomplete') continue;
+      const mac = r.mac.toUpperCase();
+      if (mac.startsWith('33:33:')) continue; // IPv6 multicast MAC
+      const ip = r.ip.toLowerCase();
+      if (ipv6Rank(ip) < 0) continue;
+      if (!seenByMac.has(mac)) seenByMac.set(mac, new Set());
+      seenByMac.get(mac)!.add(ip);
+    }
+    if (seenByMac.size === 0) return 0;
+
+    const hostsByMac = new Map<string, HostRecord[]>();
+    for (const h of this.hosts.values()) {
+      if (!h.mac || h.stale) continue;
+      const kind = this.networks.get(h.networkId)?.kind;
+      if (kind !== 'local' && kind !== 'virtual') continue;
+      const mac = h.mac.toUpperCase();
+      if (!hostsByMac.has(mac)) hostsByMac.set(mac, []);
+      hostsByMac.get(mac)!.push(h);
+    }
+
+    let updated = 0;
+    for (const [mac, current] of seenByMac) {
+      const owners = hostsByMac.get(mac);
+      if (!owners || owners.length !== 1) continue;
+      const host = owners[0];
+      const byRank = (a: string, b: string) => ipv6Rank(a) - ipv6Rank(b) || a.localeCompare(b);
+      const fresh = Array.from(current).sort(byRank);
+      const older = (host.ipv6Addresses ?? []).filter((ip) => !current.has(ip));
+      const next = [...fresh, ...older].slice(0, MAX_IPV6_PER_HOST);
+      const prev = host.ipv6Addresses ?? [];
+      if (next.length === prev.length && next.every((ip, i) => ip === prev[i])) continue;
+      host.ipv6Addresses = next;
+      this.db.saveHost(host);
+      updated++;
+    }
+    if (updated > 0) this.onStateMutated('hosts');
+    return updated;
+  }
+
   public findNetworkForIp(ip: string): NetworkGroup | undefined {
     for (const net of this.networks.values()) {
       if (net.kind === 'wan') continue;
@@ -632,7 +690,7 @@ export class ObservatoryManager {
         ssdpInfo: patch.ssdpInfo,
         netbiosInfo: patch.netbiosInfo,
         tailscaleInfo: patch.tailscaleInfo,
-        ipv6: patch.ipv6,
+        ipv6Addresses: patch.ipv6Addresses,
         ports: patch.ports || [],
         probe: patch.probe || createDefaultProbe(this.settings, net?.sourceIp),
         stats: patch.stats || createInitialStats(),
@@ -1175,6 +1233,9 @@ export class ObservatoryManager {
           );
         }
       }
+
+      // The sweep just refreshed the neighbour cache, so pick up IPv6 addresses for what it found.
+      if (net.kind === 'local' || net.kind === 'virtual') await this.attachIpv6Neighbors();
 
       // A stopped baseline stays a baseline: the next full sweep is still silent about "new" devices.
       if (!(cancelled && isBaselineScan)) net.lastScanAt = Date.now();

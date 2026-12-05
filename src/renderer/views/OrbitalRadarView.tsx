@@ -93,7 +93,7 @@ export const OrbitalRadarView: React.FC<OrbitalRadarViewProps> = ({
       if (statusFilter === 'untrusted' && h.trusted) return false;
       if (statusFilter !== 'all' && statusFilter !== 'untrusted' && h.status !== statusFilter) return false;
       if (q) {
-        const hay = [h.ip, h.alias, h.hostname, h.vendor, h.mac, ...h.tags].filter(Boolean).join(' ').toLowerCase();
+        const hay = [h.ip, ...(h.ipv6Addresses ?? []), h.alias, h.hostname, h.vendor, h.mac, ...h.tags].filter(Boolean).join(' ').toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;

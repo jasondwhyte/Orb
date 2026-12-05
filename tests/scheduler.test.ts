@@ -90,6 +90,17 @@ describe('MonitorScheduler + alert rules (fake engine, fake clock)', () => {
     expect(h.eventsOfKind('host_down')).toHaveLength(0);
   });
 
+  it('monitors an IPv6 target like any other', async () => {
+    const net = h.observatory.addNetwork({ name: 'Internet v6', kind: 'wan', cidr: 'Internet' });
+    const { host } = h.observatory.upsertHost(net.id, '2606:4700:4700::1111', { discoveredBy: ['manual'] });
+    h.observatory.updateHost(host.id, { probe: { ...host.probe, intervalMs: 3000 } });
+    h.native.alive.add('2606:4700:4700::1111');
+    h.scheduler.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.native.pingedTargets).toContain('2606:4700:4700::1111');
+    expect(h.observatory.getHost(host.id)!.status).toBe('online');
+  });
+
   it('keeps probing a device at its new address after DHCP moves it', async () => {
     const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.1.0/24' });
     const { host } = h.observatory.upsertHost(net.id, '192.168.1.60', { mac: 'AA:BB:CC:00:00:60', discoveredBy: ['arp'] });
