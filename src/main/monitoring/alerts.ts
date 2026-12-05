@@ -109,7 +109,7 @@ export class AlertEngine {
    * condition and re-arms only after the host leaves it. The per-rule cooldown remains as an
    * extra guard against flapping hosts.
    */
-  public evaluateHostTelemetry(host: HostRecord, previousStatus: HostRecord['status']): void {
+  public evaluateHostTelemetry(host: HostRecord, _previousStatus: HostRecord['status']): void {
     // A muted or snoozed host raises nothing, but recoveries still clear its alert state silently, so an
     // incident that ended during the snooze doesn't produce a late "recovered" event.
     const silenced = isHostSilenced(host);

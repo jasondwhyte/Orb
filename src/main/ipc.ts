@@ -39,7 +39,8 @@ function isSafeHostTarget(target: string): boolean {
   return isValidIpv4(t) || SAFE_HOST_RE.test(t);
 }
 
-type IpcListener = (event: IpcMainInvokeEvent, ...args: any[]) => unknown;
+// never[] lets handlers declare their own argument types; each one validates what it receives.
+type IpcListener = (event: IpcMainInvokeEvent, ...args: never[]) => unknown;
 
 export interface IpcDependencies {
   /** Only calls from Orb's own top-level renderer frame are answered. */
@@ -69,7 +70,7 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
       if (!isTrustedSender(event)) {
         throw new Error(`Blocked ${channel} from an untrusted frame`);
       }
-      return listener(event, ...args);
+      return listener(event, ...(args as never[]));
     });
   };
 

@@ -15,7 +15,7 @@ export function csvCell(val: unknown): string {
 /** Keep device-supplied text from breaking Markdown table rows or injecting markup. */
 export function mdCell(val: unknown): string {
   const s = val === null || val === undefined ? '' : String(val);
-  return s.replace(/[\r\n]+/g, ' ').replace(/[|\\`*_<>\[\]]/g, (c) => `\\${c}`);
+  return s.replace(/[\r\n]+/g, ' ').replace(/[|\\`*_<>[\]]/g, (c) => `\\${c}`);
 }
 
 function escapeHtml(s: string): string {

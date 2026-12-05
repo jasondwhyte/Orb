@@ -90,26 +90,29 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
     setTagsInput(host.tags.join(', '));
     setDeviceClass(host.deviceClass);
     setWolStatus(null);
+    // Reset the edit fields only when a different host is opened; live updates must not overwrite typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [host?.id]);
 
+  const hostId = host?.id;
   useEffect(() => {
     setDbHistory([]);
     setRollups(null);
-    if (!host || historyHours === 0) return;
+    if (!hostId || historyHours === 0) return;
     let cancelled = false;
     if (historyHours >= 168) {
-      void window.orb.getHostRollups(host.id, historyHours / 24).then((r) => {
+      void window.orb.getHostRollups(hostId, historyHours / 24).then((r) => {
         if (!cancelled) setRollups(r);
       });
     } else {
-      void window.orb.getHostHistory(host.id, historyHours).then((r) => {
+      void window.orb.getHostHistory(hostId, historyHours).then((r) => {
         if (!cancelled) setDbHistory(r);
       });
     }
     return () => {
       cancelled = true;
     };
-  }, [host?.id, historyHours]);
+  }, [hostId, historyHours]);
 
   const rollupSummary = useMemo(() => summarizeRollups(rollups ?? []), [rollups]);
   const samples: ChartPoint[] = useMemo(() => {

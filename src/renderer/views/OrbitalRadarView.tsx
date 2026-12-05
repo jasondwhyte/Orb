@@ -182,7 +182,6 @@ export const OrbitalRadarView: React.FC<OrbitalRadarViewProps> = ({
       const minDim = Math.min(w, h);
       const maxR = Math.max(180, minDim * 0.41);
       const netCount = Math.max(1, st.visibleNetworks.length);
-      const netColorMap = new Map(st.visibleNetworks.map((n) => [n.id, n.color]));
       const hostsByNet = new Map<string, HostRecord[]>();
       for (const n of st.visibleNetworks) hostsByNet.set(n.id, []);
       for (const host of st.visibleHosts) {
