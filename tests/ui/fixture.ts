@@ -136,7 +136,20 @@ export function buildFixtureState(overrides: Partial<BootstrapState> = {}): Boot
 
   const statuses: HostStatus[] = ['online', 'online', 'degraded', 'online', 'offline', 'online', 'degraded', 'online', 'unknown', 'online'];
   const hosts: HostRecord[] = statuses.map((st, i) =>
-    host(lan.id, `192.168.1.${i + 1}`, i + 1, st, i === 0 ? { alias: 'Home Router', ipv6Addresses: ['2001:db8::1', 'fe80::1'] } : {}),
+    host(
+      lan.id,
+      `192.168.1.${i + 1}`,
+      i + 1,
+      st,
+      i === 0
+        ? {
+            alias: 'Home Router',
+            ipv6Addresses: ['2001:db8::1', 'fe80::1'],
+            latencyThresholdMs: 40,
+            probe: { ...createDefaultProbe(DEFAULT_SETTINGS, '192.168.1.50'), intervalMs: 1000, ttl: 32 },
+          }
+        : {},
+    ),
   );
   hosts.push(host(lab.id, '10.30.0.10', 11, 'online'));
   hosts.push(

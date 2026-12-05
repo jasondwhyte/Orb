@@ -84,6 +84,33 @@ test('host inspector shows IPv6 addresses and the snooze menu', async ({ page })
   expect(errors).toEqual([]);
 });
 
+test("switching devices with probe settings open shows the new device's values", async ({ page }) => {
+  const errors = await openApp(page);
+  await page.keyboard.press('2');
+  await page.getByText('Home Router').first().click();
+  const inspector = page.locator('aside').last();
+  await inspector.getByRole('button', { name: /Monitor Probe Configuration/ }).click();
+  await expect(inspector.getByLabel('Interval (ms)')).toHaveValue('1000');
+  await expect(inspector.getByLabel('TTL')).toHaveValue('32');
+  await expect(inspector.getByLabel(/Slow above/)).toHaveValue('40');
+
+  await page.getByText('device-2', { exact: true }).first().click();
+  await expect(inspector.getByRole('heading', { name: 'device-2' })).toBeVisible();
+  const interval = inspector.getByLabel('Interval (ms)');
+  await expect(interval).not.toHaveValue('1000');
+  await expect(inspector.getByLabel('TTL')).not.toHaveValue('32');
+  await expect(inspector.getByLabel(/Slow above/)).toHaveValue('');
+
+  // Leaving the box must save device-2's own interval, not the router's.
+  await interval.focus();
+  await interval.blur();
+  const saved = (await calls(page)).filter(([n, [id]]) => n === 'updateHost' && id === 'net-lan::192.168.1.2');
+  expect(saved).toHaveLength(1);
+  expect(saved[0][1][1]).toMatchObject({ probe: { intervalMs: Number(await interval.inputValue()) } });
+  expect(Number(await interval.inputValue())).not.toBe(1000);
+  expect(errors).toEqual([]);
+});
+
 test('a running sweep can be stopped from Discovery Lab', async ({ page }) => {
   const errors = await openApp(page);
   await page.keyboard.press('3');
