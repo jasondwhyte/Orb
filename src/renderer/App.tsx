@@ -9,6 +9,7 @@ import { AddNetworkModal } from './components/AddNetworkModal';
 import { AddHostModal } from './components/AddHostModal';
 import { ToastStack } from './components/ToastStack';
 import { MiniHud } from './components/MiniHud';
+import { OrbLogo } from './components/OrbLogo';
 import { OrbitalRadarView } from './views/OrbitalRadarView';
 import { PulseMatrixView } from './views/PulseMatrixView';
 import { DiscoveryLabView } from './views/DiscoveryLabView';
@@ -66,8 +67,10 @@ const ObservatoryShell: React.FC = () => {
       if (e.key === 'Escape') {
         if (store.paletteOpen) store.setPaletteOpen(false);
         else if (store.addHostOpen) store.setAddHostOpen(false);
-        else if (store.addNetworkOpen) store.setAddNetworkOpen(false);
-        else if (store.selectedHostId) store.setSelectedHostId(null);
+        else if (store.addNetworkOpen) {
+          store.setAddNetworkOpen(false);
+          store.setEditingNetwork(null);
+        } else if (store.selectedHostId) store.setSelectedHostId(null);
         return;
       }
 
@@ -94,12 +97,22 @@ const ObservatoryShell: React.FC = () => {
     store.setHudOpen(open);
   };
 
+  const openAddNetwork = () => {
+    store.setEditingNetwork(null);
+    store.setAddNetworkOpen(true);
+  };
+
+  const closeNetworkModal = () => {
+    store.setAddNetworkOpen(false);
+    store.setEditingNetwork(null);
+  };
+
   if (!store.loaded) {
     return (
       <div className="h-full w-full flex flex-col items-center justify-center gap-3" style={{ backgroundColor: 'var(--orb-bg)' }}>
-        <div className="relative w-14 h-14 flex items-center justify-center">
-          <span className="absolute inset-0 rounded-full border-2 border-emerald-400/40 orb-pulse" />
-          <span className="w-5 h-5 rounded-full bg-emerald-400 shadow-[0_0_24px_rgba(34,211,167,0.8)]" />
+        <div className="relative w-16 h-16 flex items-center justify-center">
+          <span className="absolute inset-0 rounded-full border-2 border-emerald-400/35 orb-pulse" />
+          <OrbLogo size={56} />
         </div>
         <div className="text-sm font-semibold tracking-widest uppercase">Initializing Orb Telemetry Core</div>
         <div className="text-xs font-mono-tabular" style={{ color: 'var(--orb-text-dim)' }}>
@@ -143,7 +156,7 @@ const ObservatoryShell: React.FC = () => {
           selectedNetworkId={store.selectedNetworkId}
           onSelectNetwork={store.setSelectedNetworkId}
           onScanNetwork={(id) => void window.orb.scanNetwork(id)}
-          onOpenAddNetwork={() => store.setAddNetworkOpen(true)}
+          onOpenAddNetwork={openAddNetwork}
           onOpenAddHost={() => store.setAddHostOpen(true)}
           unackAlerts={store.summary.unacknowledgedAlerts}
         />
@@ -187,7 +200,12 @@ const ObservatoryShell: React.FC = () => {
               networks={store.networks}
               settings={store.settings}
               tailscaleAvailable={store.tailscaleAvailable}
-              onOpenAddNetwork={() => store.setAddNetworkOpen(true)}
+              tailscaleError={store.tailscaleError}
+              onOpenAddNetwork={openAddNetwork}
+              onEditNetwork={(net) => {
+                store.setEditingNetwork(net);
+                store.setAddNetworkOpen(true);
+              }}
             />
           )}
 
@@ -240,7 +258,7 @@ const ObservatoryShell: React.FC = () => {
         onScanAll={() => void window.orb.scanAllNetworks()}
         onTogglePause={() => void window.orb.setPaused(!store.paused)}
         onToggleHud={() => void handleToggleHud()}
-        onOpenAddNetwork={() => store.setAddNetworkOpen(true)}
+        onOpenAddNetwork={openAddNetwork}
         onOpenAddHost={() => store.setAddHostOpen(true)}
         onTraceTarget={(t) => store.launchTraceForHost(t)}
         onQuickSnapshot={() => void window.orb.createSnapshot(`Snapshot ${new Date().toLocaleTimeString()}`)}
@@ -249,7 +267,8 @@ const ObservatoryShell: React.FC = () => {
 
       <AddNetworkModal
         open={store.addNetworkOpen}
-        onClose={() => store.setAddNetworkOpen(false)}
+        editingNetwork={store.editingNetwork}
+        onClose={closeNetworkModal}
         adapters={store.adapters}
       />
 

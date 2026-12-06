@@ -436,6 +436,7 @@ export interface BootstrapState {
   settings: AppSettings;
   summary: GlobalSummary;
   tailscaleAvailable: boolean;
+  tailscaleError?: string;
   engine: EngineStatus;
 }
 

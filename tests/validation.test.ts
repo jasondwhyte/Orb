@@ -44,6 +44,41 @@ describe('input validation', () => {
     expect(patch).toEqual({ autoScanMinutes: 10, enabled: false });
   });
 
+  it('validates editable network fields including CIDR, kind, sourceIp, and custom targets', () => {
+    const cidrPatch = validateNetworkPatch({
+      name: '  Branch VLAN ',
+      kind: 'vpn',
+      cidr: '10.20.0.0/24',
+      color: '#38bdf8',
+      sourceIp: '',
+      customTargets: [],
+      autoScanMinutes: 15,
+    });
+    expect(cidrPatch).toEqual({
+      name: 'Branch VLAN',
+      kind: 'vpn',
+      cidr: '10.20.0.0/24',
+      color: '#38bdf8',
+      sourceIp: undefined,
+      customTargets: undefined,
+      autoScanMinutes: 15,
+    });
+
+    const watchlistPatch = validateNetworkPatch({
+      customTargets: ['10.0.0.1', 'server.local', '10.0.0.1'],
+    });
+    expect(watchlistPatch).toEqual({
+      customTargets: ['10.0.0.1', 'server.local'],
+      cidr: '2 targets',
+    });
+
+    expect(() => validateNetworkPatch({ cidr: 'not-a-cidr' })).toThrow('CIDR block');
+    expect(() => validateNetworkPatch({ kind: 'mars' })).toThrow('Network type');
+    expect(() => validateNetworkPatch({ customTargets: ['bad host!'] })).toThrow('not a valid');
+    expect(() => validateNetworkPatch({ color: 'red' })).toThrow('hex value');
+    expect(() => validateNetworkPatch({ sourceIp: 'eth0' })).toThrow('Source IP');
+  });
+
   it('bounds probe settings', () => {
     expect(validateProbePatch({ mode: 'tcp', tcpPort: 443, intervalMs: 1000 })).toEqual({ mode: 'tcp', tcpPort: 443, intervalMs: 1000 });
     expect(() => validateProbePatch({ intervalMs: 10 })).toThrow('between 250');

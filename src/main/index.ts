@@ -76,6 +76,7 @@ function getBootstrap(): BootstrapState {
     settings: observatory.getSettings(),
     summary: scheduler.getSummary(),
     tailscaleAvailable: observatory.isTailscaleAvailable(),
+    tailscaleError: observatory.getTailscaleError(),
     engine: native.getStatus(),
   };
 }

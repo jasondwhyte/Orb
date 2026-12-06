@@ -83,6 +83,17 @@ export interface NetworkInput {
   customTargets?: string[];
 }
 
+function cleanCustomTargets(value: unknown): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) fail('Targets must be a list');
+  const cleaned = value.map((t) => (typeof t === 'string' ? t.trim() : '')).filter(Boolean);
+  const bad = cleaned.find((t) => !isValidHostTarget(t));
+  if (bad) fail(`"${bad.slice(0, 64)}" is not a valid IPv4 address or hostname`);
+  if (cleaned.length > MAX_CUSTOM_TARGETS) fail(`A watchlist can hold at most ${MAX_CUSTOM_TARGETS} targets`);
+  const unique = Array.from(new Set(cleaned));
+  return unique.length > 0 ? unique : undefined;
+}
+
 export function validateNetworkInput(input: unknown): NetworkInput {
   if (!input || typeof input !== 'object') fail('Network details are missing');
   const raw = input as Record<string, unknown>;
@@ -90,16 +101,7 @@ export function validateNetworkInput(input: unknown): NetworkInput {
   const kind = raw.kind as NetworkKind;
   if (!NETWORK_KINDS.includes(kind)) fail('Network type is not recognised');
 
-  let customTargets: string[] | undefined;
-  if (raw.customTargets !== undefined && raw.customTargets !== null) {
-    if (!Array.isArray(raw.customTargets)) fail('Targets must be a list');
-    const cleaned = raw.customTargets.map((t) => (typeof t === 'string' ? t.trim() : '')).filter(Boolean);
-    const bad = cleaned.find((t) => !isValidHostTarget(t));
-    if (bad) fail(`"${bad.slice(0, 64)}" is not a valid IPv4 address or hostname`);
-    if (cleaned.length > MAX_CUSTOM_TARGETS) fail(`A watchlist can hold at most ${MAX_CUSTOM_TARGETS} targets`);
-    customTargets = Array.from(new Set(cleaned));
-    if (customTargets.length === 0) customTargets = undefined;
-  }
+  const customTargets = cleanCustomTargets(raw.customTargets);
 
   if (typeof raw.cidr !== 'string') fail('Address range is required');
   const cidr = raw.cidr.trim();
@@ -121,6 +123,24 @@ export function validateNetworkPatch(patch: unknown): Partial<NetworkGroup> {
   const raw = patch as Record<string, unknown>;
   const out: Partial<NetworkGroup> = {};
   if ('name' in raw) out.name = cleanName(raw.name, 'Network name');
+  if ('kind' in raw) {
+    const kind = raw.kind as NetworkKind;
+    if (!NETWORK_KINDS.includes(kind)) fail('Network type is not recognised');
+    out.kind = kind;
+  }
+  if ('customTargets' in raw) {
+    out.customTargets = cleanCustomTargets(raw.customTargets);
+  }
+  if ('cidr' in raw) {
+    if (typeof raw.cidr !== 'string') fail('Address range is required');
+    const cidr = raw.cidr.trim();
+    if (!out.customTargets) {
+      if (!parseCidr(cidr)) fail('Address range must be a CIDR block such as 192.168.1.0/24');
+    }
+    out.cidr = out.customTargets ? cidr || `${out.customTargets.length} targets` : cidr;
+  } else if (out.customTargets) {
+    out.cidr = `${out.customTargets.length} targets`;
+  }
   if ('color' in raw) {
     if (typeof raw.color !== 'string' || !HEX_COLOR_RE.test(raw.color)) fail('Colour must be a hex value such as #22d3a7');
     out.color = raw.color;

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHarness, makeAdapter, OFFLINE_DISCOVERY, type Harness } from './helpers/harness';
 
 describe('ObservatoryManager discovery', () => {
@@ -110,8 +110,110 @@ describe('ObservatoryManager discovery', () => {
       makeAdapter({ id: '{ADAPTER-2}', name: 'Ethernet', description: 'USB-C dock', address: '10.0.5.20', cidr: '10.0.5.0/24' }),
     );
     await h.observatory.refreshAdapters(true);
-    await new Promise((r) => setTimeout(r, 50)); // sync runs in the background
-    expect(h.observatory.getNetworks().some((n) => n.cidr === '10.0.5.0/24')).toBe(true);
+    await vi.waitFor(
+      () => {
+        expect(h.observatory.getNetworks().some((n) => n.cidr === '10.0.5.0/24')).toBe(true);
+      },
+      { timeout: 5000 },
+    );
+  });
+
+  it('edits a custom CIDR network, propagates inherited sourceIp, and re-arms truncation warnings', async () => {
+    const net = h.observatory.addNetwork({
+      name: 'Typo VLAN',
+      kind: 'local',
+      cidr: '10.20.0.0/16',
+      sourceIp: '192.168.1.5',
+    });
+    const { host: inherited } = h.observatory.upsertHost(net.id, '10.20.0.1', { discoveredBy: ['manual'] });
+    const { host: customSrc } = h.observatory.upsertHost(net.id, '10.20.0.2', {
+      discoveredBy: ['manual'],
+      probe: {
+        mode: 'icmp',
+        intervalMs: 2000,
+        timeoutMs: 1200,
+        payloadSize: 32,
+        ttl: 128,
+        dontFragment: false,
+        sourceIp: '192.168.1.99',
+      },
+    });
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(h.eventsOfKind('scan_limited')).toHaveLength(1);
+
+    const updated = h.observatory.updateNetwork(net.id, {
+      name: 'Fixed VLAN 20',
+      kind: 'custom',
+      cidr: '10.30.0.0/16',
+      color: '#a78bfa',
+      sourceIp: '192.168.1.6',
+      autoScanMinutes: 10,
+    });
+    expect(updated).toMatchObject({
+      name: 'Fixed VLAN 20',
+      kind: 'custom',
+      cidr: '10.30.0.0/16',
+      color: '#a78bfa',
+      sourceIp: '192.168.1.6',
+      autoScanMinutes: 10,
+    });
+    expect(h.observatory.getHost(inherited.id)!.probe.sourceIp).toBe('192.168.1.6');
+    expect(h.observatory.getHost(customSrc.id)!.probe.sourceIp).toBe('192.168.1.99');
+
+    // Because CIDR changed, a new sweep warns about truncation again.
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(h.eventsOfKind('scan_limited')).toHaveLength(2);
+  });
+
+  it('syncs hosts when editing watchlist targets and supports switching back to a CIDR', () => {
+    const net = h.observatory.addNetwork({
+      name: 'Watchlist',
+      kind: 'custom',
+      cidr: '2 targets',
+      customTargets: ['10.99.0.1', '10.99.0.2'],
+    });
+    expect(h.observatory.getHosts().map((x) => x.ip).sort()).toEqual(['10.99.0.1', '10.99.0.2']);
+
+    // Fix a typo in the watchlist: 10.99.0.2 -> 10.99.0.20
+    const edited = h.observatory.updateNetwork(net.id, {
+      customTargets: ['10.99.0.1', '10.99.0.20'],
+      cidr: '2 targets',
+    });
+    expect(edited!.cidr).toBe('2 targets');
+    expect(h.observatory.getHosts().map((x) => x.ip).sort()).toEqual(['10.99.0.1', '10.99.0.20']);
+
+    // Clearing customTargets without supplying a valid CIDR is rejected.
+    expect(() => h.observatory.updateNetwork(net.id, { customTargets: undefined })).toThrow('CIDR block');
+
+    // Switching to a CIDR keeps targets inside the CIDR and drops ones outside it.
+    const asCidr = h.observatory.updateNetwork(net.id, {
+      customTargets: undefined,
+      cidr: '10.99.0.0/28', // .1 is inside, .20 is outside
+    });
+    expect(asCidr!.cidr).toBe('10.99.0.0/28');
+    expect(asCidr!.customTargets).toBeUndefined();
+    expect(h.observatory.getHosts().map((x) => x.ip)).toEqual(['10.99.0.1']);
+  });
+
+  it('allows renaming system-managed networks while protecting their CIDR and interface binding', async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24' })];
+    await h.observatory.initialize();
+    const lan = h.observatory.getNetworks().find((n) => n.isSystemManaged && n.kind === 'local')!;
+
+    const updated = h.observatory.updateNetwork(lan.id, {
+      name: 'Office LAN',
+      color: '#f59e0b',
+      autoScanMinutes: 5,
+      cidr: '10.0.0.0/8',
+      kind: 'custom',
+      sourceIp: '10.0.0.1',
+    });
+    expect(updated!.name).toBe('Office LAN');
+    expect(updated!.color).toBe('#f59e0b');
+    expect(updated!.autoScanMinutes).toBe(5);
+    expect(updated!.cidr).toBe('192.168.1.0/24');
+    expect(updated!.kind).toBe('local');
+    expect(updated!.sourceIp).toBe('192.168.1.5');
   });
 
   it('removes a deleted network together with its hosts and stored samples', async () => {
