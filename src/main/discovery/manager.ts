@@ -24,6 +24,7 @@ import {
   smartScanCidr,
 } from '../../shared/cidr';
 import { inferDeviceClass, lookupVendor } from '../../shared/oui';
+import { ValidationError } from '../../shared/validation';
 import type { NativeBridge } from '../nativeBridge';
 import type { OrbDatabase } from '../storage/database';
 import type { AlertEngine } from '../monitoring/alerts';
@@ -110,6 +111,7 @@ export class ObservatoryManager {
   private hosts = new Map<string, HostRecord>();
   private snapshots: NetworkSnapshot[] = [];
   private tailscaleAvailable = false;
+  private tailscaleError: string | undefined;
   private autoScanTimers = new Map<string, NodeJS.Timeout>();
   private nicPollTimer: NodeJS.Timeout | null = null;
   private arpReconcileTimer: NodeJS.Timeout | null = null;
@@ -185,6 +187,10 @@ export class ObservatoryManager {
 
   public isTailscaleAvailable(): boolean {
     return this.tailscaleAvailable;
+  }
+
+  public getTailscaleError(): string | undefined {
+    return this.tailscaleError;
   }
 
   public async initialize(): Promise<void> {
@@ -288,6 +294,7 @@ export class ObservatoryManager {
   private async syncSystemNetworksInner(): Promise<void> {
     const tsSnap = await discoverTailscalePeers();
     this.tailscaleAvailable = tsSnap.available;
+    this.tailscaleError = tsSnap.error;
 
     // 1. Ensure active physical/virtual Windows subnets exist
     let colorIdx = 0;
@@ -335,12 +342,31 @@ export class ObservatoryManager {
         this.networks.set(id, net);
         this.db.saveNetwork(net);
       } else {
-        // Keep dynamic interface IP / gateway fresh
+        // Keep dynamic interface IP / gateway fresh (and upgrade default Tailscale label once tailnet is known)
         const existing = this.networks.get(id)!;
-        existing.sourceIp = v4.address;
-        existing.gatewayIp = nic.gateways[0] || existing.gatewayIp;
-        existing.broadcastIp = v4.broadcastAddress;
-        existing.interfaceName = nic.name;
+        let changed = false;
+        if (isTs && tsSnap.tailnetName && existing.name === 'Tailscale Mesh') {
+          existing.name = `Tailscale (${tsSnap.tailnetName})`;
+          changed = true;
+        }
+        if (existing.sourceIp !== v4.address) {
+          existing.sourceIp = v4.address;
+          changed = true;
+        }
+        const nextGw = nic.gateways[0] || existing.gatewayIp;
+        if (existing.gatewayIp !== nextGw) {
+          existing.gatewayIp = nextGw;
+          changed = true;
+        }
+        if (existing.broadcastIp !== v4.broadcastAddress) {
+          existing.broadcastIp = v4.broadcastAddress;
+          changed = true;
+        }
+        if (existing.interfaceName !== nic.name) {
+          existing.interfaceName = nic.name;
+          changed = true;
+        }
+        if (changed) this.db.saveNetwork(existing);
       }
     }
 
@@ -612,9 +638,75 @@ export class ObservatoryManager {
   public updateNetwork(id: string, patch: Partial<NetworkGroup>): NetworkGroup | null {
     const existing = this.networks.get(id);
     if (!existing) return null;
-    const updated: NetworkGroup = { ...existing, ...patch, id };
+
+    // System-managed networks (Windows NICs, Tailscale, WAN) only allow label/color/schedule/active edits.
+    const effectivePatch: Partial<NetworkGroup> = existing.isSystemManaged
+      ? {
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.color !== undefined ? { color: patch.color } : {}),
+          ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+          ...(patch.autoScanMinutes !== undefined ? { autoScanMinutes: patch.autoScanMinutes } : {}),
+        }
+      : patch;
+
+    const updated: NetworkGroup = { ...existing, ...effectivePatch, id };
+
+    if (!existing.isSystemManaged) {
+      const hasTargets = Boolean(updated.customTargets && updated.customTargets.length > 0);
+      if (!hasTargets && !parseCidr(updated.cidr)) {
+        throw new ValidationError('Address range must be a CIDR block such as 192.168.1.0/24');
+      }
+      if (hasTargets) {
+        updated.cidr = `${updated.customTargets!.length} targets`;
+      }
+    }
+
+    const rangeChanged =
+      updated.cidr !== existing.cidr || JSON.stringify(updated.customTargets || []) !== JSON.stringify(existing.customTargets || []);
+    if (rangeChanged) {
+      this.limitWarned.delete(id);
+    }
+
     this.networks.set(id, updated);
     this.db.saveNetwork(updated);
+
+    if (!existing.isSystemManaged) {
+      // Propagate source NIC changes to hosts that inherited the network's previous source IP.
+      if ('sourceIp' in effectivePatch && updated.sourceIp !== existing.sourceIp) {
+        for (const h of this.hosts.values()) {
+          if (h.networkId === id && h.probe.sourceIp === existing.sourceIp) {
+            h.probe = { ...h.probe, sourceIp: updated.sourceIp };
+            this.db.saveHost(h);
+          }
+        }
+      }
+
+      // Keep explicit watchlist hosts in sync when customTargets change.
+      if ('customTargets' in effectivePatch) {
+        const prevTargets = new Set(existing.customTargets || []);
+        const nextTargets = new Set(updated.customTargets || []);
+
+        for (const oldTarget of prevTargets) {
+          if (nextTargets.has(oldTarget)) continue;
+          // If switching from watchlist to CIDR, keep hosts that fall inside the new CIDR.
+          if (nextTargets.size === 0 && ipInCidr(oldTarget, updated.cidr)) continue;
+          // Look the record up by address rather than rebuilding its id: ids can carry a #n suffix.
+          const old = this.findHost(id, oldTarget);
+          if (old) {
+            this.hosts.delete(old.id);
+            this.alerts.forgetHost(old.id);
+            this.db.deleteHost(old.id);
+          }
+        }
+
+        for (const t of nextTargets) {
+          if (!this.findHost(id, t)) {
+            this.upsertHost(id, t, { discoveredBy: ['manual'] });
+          }
+        }
+      }
+    }
+
     this.rebuildAutoScanTimers();
     this.onStateMutated('networks');
     return updated;
@@ -987,12 +1079,34 @@ export class ObservatoryManager {
         setProgress(20, 'Querying Tailscale Mesh daemon...');
         const ts = await discoverTailscalePeers();
         this.tailscaleAvailable = ts.available;
+        this.tailscaleError = ts.error;
+
+        if (ts.available && ts.tailnetName && net.name === 'Tailscale Mesh') {
+          net.name = `Tailscale (${ts.tailnetName})`;
+        }
+
+        if (!ts.available || !ts.running) {
+          net.lastScanAt = Date.now();
+          this.db.saveNetwork(net);
+          setProgress(100, 'Complete');
+          this.alerts.emitEvent({
+            severity: 'warning',
+            kind: 'scan_completed',
+            networkId: net.id,
+            title: ts.available ? 'Tailscale is not connected' : 'Tailscale peer discovery unavailable',
+            detail: ts.error || 'Could not query the local Tailscale daemon for mesh peers.',
+          });
+          this.onStateMutated('networks');
+          return { foundCount: 0, newCount: 0 };
+        }
+
         const peerIps = ts.peers.map((p) => p.ipv4);
 
         setProgress(50, `Pinging ${peerIps.length} Tailscale peers...`);
         const pings = peerIps.length
           ? await this.native.pingBatch({
               targets: peerIps,
+              sourceIp: net.sourceIp,
               timeoutMs: opts.icmpTimeoutMs,
               payloadSize: opts.icmpPayloadSize,
               concurrency: 32,
@@ -1003,10 +1117,11 @@ export class ObservatoryManager {
         let newCount = 0;
         for (const peer of ts.peers) {
           const ping = pingMap.get(peer.ipv4);
+          const existingHost = this.hosts.get(`${net.id}::${peer.ipv4}`);
           const cls = inferDeviceClass({ ip: peer.ipv4, tailscaleOs: peer.os, hostname: peer.hostname });
           const res = this.upsertHost(net.id, peer.ipv4, {
             hostname: peer.dnsName || peer.hostname,
-            alias: peer.hostname,
+            alias: existingHost?.alias ? undefined : peer.hostname,
             vendor: 'Tailscale Mesh',
             deviceClass: cls.deviceClass,
             osGuess: cls.osGuess,
@@ -1027,6 +1142,14 @@ export class ObservatoryManager {
         net.lastScanAt = Date.now();
         this.db.saveNetwork(net);
         setProgress(100, 'Complete');
+        const answeringCount = pings.filter((p) => p.alive).length;
+        this.alerts.emitEvent({
+          severity: 'info',
+          kind: 'scan_completed',
+          networkId: net.id,
+          title: `Tailscale sweep finished: ${ts.peers.length} peers (${answeringCount} answering)`,
+          detail: newCount > 0 ? `Added ${newCount} newly discovered Tailscale peer(s).` : 'All Tailscale peers were already tracked.',
+        });
         this.onStateMutated('hosts');
         return { foundCount: ts.peers.length, newCount };
       }

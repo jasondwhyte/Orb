@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ExternalLink, X } from 'lucide-react';
 import type { GlobalSummary, HostRecord } from '@shared/types';
 import { formatBps, formatRttShort, statusColor } from '../utils/format';
+import { OrbLogo } from './OrbLogo';
 
 export const MiniHud: React.FC = () => {
   const [summary, setSummary] = useState<GlobalSummary | null>(null);
@@ -98,13 +99,7 @@ export const MiniHud: React.FC = () => {
         {/* Drag Header */}
         <div className="app-drag flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <span
-              className="w-2.5 h-2.5 rounded-full"
-              style={{
-                backgroundColor: (summary?.offlineHosts ?? 0) > 0 ? '#f43f5e' : '#22d3a7',
-                boxShadow: '0 0 10px currentColor',
-              }}
-            />
+            <OrbLogo size={18} alert={(summary?.offlineHosts ?? 0) > 0} />
             <span className="text-xs font-semibold tracking-wider text-slate-100">ORB HUD</span>
             <span className="text-[10px] font-mono-tabular text-slate-400">
               {summary ? `${summary.onlineHosts}/${summary.totalHosts} UP` : '—'}

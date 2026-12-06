@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
-import type { NetworkAdapterInfo, NetworkKind } from '@shared/types';
+import type { NetworkAdapterInfo, NetworkGroup, NetworkKind } from '@shared/types';
 import { expandTargets, parseCidr, SCAN_ADDRESS_LIMIT } from '@shared/cidr';
 import { friendlyIpcError, MAX_CUSTOM_TARGETS } from '@shared/validation';
 
@@ -8,11 +8,15 @@ const COLORS = ['#22d3a7', '#38bdf8', '#a78bfa', '#f59e0b', '#fb7185', '#34d399'
 
 interface AddNetworkModalProps {
   open: boolean;
+  editingNetwork?: NetworkGroup | null;
   onClose: () => void;
   adapters: NetworkAdapterInfo[];
 }
 
-export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose, adapters }) => {
+export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, editingNetwork = null, onClose, adapters }) => {
+  const isEditing = Boolean(editingNetwork);
+  const isSystemManaged = Boolean(editingNetwork?.isSystemManaged);
+
   const [name, setName] = useState('');
   const [kind, setKind] = useState<NetworkKind>('custom');
   const [cidr, setCidr] = useState('192.168.1.0/24');
@@ -24,12 +28,39 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setSubmitting(false);
+    if (editingNetwork) {
+      const hasCustomTargets = Boolean(editingNetwork.customTargets && editingNetwork.customTargets.length > 0);
+      setName(editingNetwork.name);
+      setKind(editingNetwork.kind);
+      setCidr(hasCustomTargets ? '' : editingNetwork.cidr);
+      setCustomTargetsText(hasCustomTargets ? editingNetwork.customTargets!.join('\n') : '');
+      setSourceIp(editingNetwork.sourceIp || '');
+      setColor(editingNetwork.color || COLORS[0]);
+      setAutoScanMinutes(editingNetwork.autoScanMinutes);
+      setScanImmediately(false);
+    } else {
+      setName('');
+      setKind('custom');
+      setCidr('192.168.1.0/24');
+      setCustomTargetsText('');
+      setSourceIp('');
+      setColor(COLORS[0]);
+      setAutoScanMinutes(0);
+      setScanImmediately(true);
+    }
+  }, [open, editingNetwork]);
+
   if (!open) return null;
 
   const customCount = customTargetsText.trim() ? expandTargets(customTargetsText, MAX_CUSTOM_TARGETS + 1).length : 0;
   const parsedCidr = parseCidr(cidr.trim());
-  const sizeHint =
-    customCount > MAX_CUSTOM_TARGETS
+  const sizeHint = isSystemManaged
+    ? null
+    : customCount > MAX_CUSTOM_TARGETS
       ? `Only the first ${MAX_CUSTOM_TARGETS} targets will be kept.`
       : !customCount && parsedCidr && parsedCidr.hostCount > SCAN_ADDRESS_LIMIT
         ? `This range has ${parsedCidr.hostCount.toLocaleString('en-US')} addresses. Each sweep covers the first ${SCAN_ADDRESS_LIMIT.toLocaleString('en-US')}; split it into /20 or smaller networks to cover it all.`
@@ -39,13 +70,55 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
     .filter((a) => a.status === 'Up')
     .flatMap((a) => a.ipv4.map((v) => ({ label: `${a.name} (${v.address})`, ip: v.address })));
 
+  const hasCurrentSourceIpInActive = !sourceIp || activeIps.some((item) => item.ip === sourceIp);
+  const colorChoices = color && !COLORS.includes(color) ? [color, ...COLORS] : COLORS;
+  const standardIntervals = [0, 2, 5, 10, 30, 60];
+  const hasCustomInterval = !standardIntervals.includes(autoScanMinutes);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
     setSubmitting(true);
     setError(null);
     try {
-      const parsedCustom = customTargetsText.trim() ? expandTargets(customTargetsText, MAX_CUSTOM_TARGETS) : undefined;
+      if (editingNetwork) {
+        if (isSystemManaged) {
+          await window.orb.updateNetwork(editingNetwork.id, {
+            name: name.trim(),
+            color,
+            autoScanMinutes,
+          });
+        } else {
+          const trimmedCustom = customTargetsText.trim();
+          const parsedCustom = trimmedCustom ? expandTargets(trimmedCustom, MAX_CUSTOM_TARGETS) : undefined;
+          if (trimmedCustom && (!parsedCustom || parsedCustom.length === 0)) {
+            setError('No valid IPv4 addresses, ranges, or hostnames found in Explicit Targets.');
+            return;
+          }
+          const hasCustom = Boolean(parsedCustom && parsedCustom.length > 0);
+          await window.orb.updateNetwork(editingNetwork.id, {
+            name: name.trim(),
+            kind,
+            cidr: hasCustom ? `${parsedCustom!.length} targets` : cidr.trim(),
+            color,
+            sourceIp: sourceIp || '',
+            autoScanMinutes,
+            customTargets: hasCustom ? parsedCustom : [],
+          });
+        }
+        if (scanImmediately) {
+          void window.orb.scanNetwork(editingNetwork.id);
+        }
+        onClose();
+        return;
+      }
+
+      const trimmedCustom = customTargetsText.trim();
+      const parsedCustom = trimmedCustom ? expandTargets(trimmedCustom, MAX_CUSTOM_TARGETS) : undefined;
+      if (trimmedCustom && (!parsedCustom || parsedCustom.length === 0)) {
+        setError('No valid IPv4 addresses, ranges, or hostnames found in Explicit Targets.');
+        return;
+      }
       const net = await window.orb.addNetwork({
         name: name.trim(),
         kind,
@@ -78,9 +151,13 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
       >
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-sm font-semibold">Add Network / Subnet / Watchlist</h2>
+            <h2 className="text-sm font-semibold">{isEditing ? 'Edit Network' : 'Add Network / Subnet / Watchlist'}</h2>
             <p className="text-xs mt-0.5" style={{ color: 'var(--orb-text-muted)' }}>
-              Add a VLAN CIDR block, IP range, or multi-host watchlist bound to any Windows interface.
+              {isEditing
+                ? isSystemManaged
+                  ? 'Rename this auto-detected network or change its color and scan schedule. Address range and interface are managed by Windows.'
+                  : 'Update this network’s name, address range, explicit targets, source interface, or scan schedule.'
+                : 'Add a VLAN CIDR block, IP range, or multi-host watchlist bound to any Windows interface.'}
             </p>
           </div>
           <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-500/20 cursor-pointer">
@@ -109,8 +186,9 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
             </label>
             <select
               value={kind}
+              disabled={isSystemManaged}
               onChange={(e) => setKind(e.target.value as NetworkKind)}
-              className="w-full h-9 px-2.5 rounded-lg border text-xs outline-none"
+              className="w-full h-9 px-2.5 rounded-lg border text-xs outline-none disabled:opacity-60 disabled:cursor-not-allowed"
               style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
             >
               <option value="local">Local Subnet / VLAN</option>
@@ -124,31 +202,34 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
 
         <div>
           <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--orb-text-muted)' }}>
-            CIDR Block or IP Range (e.g. <span className="font-mono-tabular">10.10.0.0/24</span> or{' '}
-            <span className="font-mono-tabular">192.168.50.1-192.168.50.100</span>)
+            CIDR Block (e.g. <span className="font-mono-tabular">10.10.0.0/24</span> or{' '}
+            <span className="font-mono-tabular">192.168.50.0/24</span>)
           </label>
           <input
             value={cidr}
+            disabled={isSystemManaged}
             onChange={(e) => setCidr(e.target.value)}
             placeholder="10.0.20.0/24"
-            className="w-full h-9 px-3 rounded-lg border text-xs font-mono-tabular outline-none focus:border-cyan-400"
+            className="w-full h-9 px-3 rounded-lg border text-xs font-mono-tabular outline-none focus:border-cyan-400 disabled:opacity-60 disabled:cursor-not-allowed"
             style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
           />
         </div>
 
-        <div>
-          <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--orb-text-muted)' }}>
-            Or Paste Explicit Targets (optional — IPs, hostnames, ranges separated by newline or comma)
-          </label>
-          <textarea
-            rows={3}
-            value={customTargetsText}
-            onChange={(e) => setCustomTargetsText(e.target.value)}
-            placeholder={'10.99.0.1\n10.99.0.11\n10.99.100.1-10.99.100.5'}
-            className="w-full p-2.5 rounded-lg border text-xs font-mono-tabular outline-none focus:border-cyan-400 resize-none"
-            style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
-          />
-        </div>
+        {!isSystemManaged && (
+          <div>
+            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--orb-text-muted)' }}>
+              Or Paste Explicit Targets (optional — IPs, hostnames, ranges separated by newline or comma)
+            </label>
+            <textarea
+              rows={3}
+              value={customTargetsText}
+              onChange={(e) => setCustomTargetsText(e.target.value)}
+              placeholder={'10.99.0.1\n10.99.0.11\n10.99.100.1-10.99.100.5'}
+              className="w-full p-2.5 rounded-lg border text-xs font-mono-tabular outline-none focus:border-cyan-400 resize-none"
+              style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+            />
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-3">
           <div>
@@ -157,11 +238,13 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
             </label>
             <select
               value={sourceIp}
+              disabled={isSystemManaged}
               onChange={(e) => setSourceIp(e.target.value)}
-              className="w-full h-9 px-2.5 rounded-lg border text-xs outline-none"
+              className="w-full h-9 px-2.5 rounded-lg border text-xs outline-none disabled:opacity-60 disabled:cursor-not-allowed"
               style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
             >
               <option value="">Automatic (Windows Routing Table)</option>
+              {!hasCurrentSourceIpInActive && <option value={sourceIp}>{sourceIp} (current)</option>}
               {activeIps.map((item) => (
                 <option key={item.ip} value={item.ip}>
                   {item.label}
@@ -186,13 +269,14 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
               <option value={10}>Every 10 minutes</option>
               <option value={30}>Every 30 minutes</option>
               <option value={60}>Every 60 minutes</option>
+              {hasCustomInterval && <option value={autoScanMinutes}>Every {autoScanMinutes} minutes</option>}
             </select>
           </div>
         </div>
 
         <div className="flex items-center justify-between pt-1">
           <div className="flex items-center gap-1.5">
-            {COLORS.map((c) => (
+            {colorChoices.map((c) => (
               <button
                 key={c}
                 type="button"
@@ -214,7 +298,7 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
               onChange={(e) => setScanImmediately(e.target.checked)}
               className="accent-emerald-400"
             />
-            <span>Sweep immediately</span>
+            <span>{isEditing ? 'Sweep after saving' : 'Sweep immediately'}</span>
           </label>
         </div>
 
@@ -247,7 +331,7 @@ export const AddNetworkModal: React.FC<AddNetworkModalProps> = ({ open, onClose,
             disabled={submitting}
             className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer disabled:opacity-50"
           >
-            {submitting ? 'Adding…' : 'Create Network'}
+            {submitting ? (isEditing ? 'Saving…' : 'Adding…') : isEditing ? 'Save Changes' : 'Create Network'}
           </button>
         </div>
       </form>

@@ -1,5 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Compass, Cpu, Globe, Play, Plus, Radar, RefreshCw, Shield, Sliders, Square, Trash2, Wifi } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Compass,
+  Cpu,
+  Globe,
+  Pencil,
+  Play,
+  Plus,
+  Radar,
+  RefreshCw,
+  Shield,
+  Sliders,
+  Square,
+  Trash2,
+  Wifi,
+} from 'lucide-react';
 import type { AppSettings, DiscoveryOptions, DiscoveryProfileId, NetworkAdapterInfo, NetworkGroup } from '@shared/types';
 import { formatBps, formatBytes, formatRelativeTime } from '../utils/format';
 
@@ -101,7 +117,9 @@ interface DiscoveryLabViewProps {
   networks: NetworkGroup[];
   settings: AppSettings | null;
   tailscaleAvailable: boolean;
+  tailscaleError?: string;
   onOpenAddNetwork: () => void;
+  onEditNetwork: (network: NetworkGroup) => void;
 }
 
 export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
@@ -109,7 +127,9 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
   networks,
   settings,
   tailscaleAvailable,
+  tailscaleError,
   onOpenAddNetwork,
+  onEditNetwork,
 }) => {
   const [opts, setOpts] = useState<DiscoveryOptions>(
     settings?.discoveryDefaults || {
@@ -209,9 +229,17 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
           <div className="flex items-center gap-2">
             <Sliders className="w-4 h-4 text-cyan-400" />
             <span className="text-xs font-semibold uppercase tracking-wider">Discovery Pipeline Profile</span>
-            {tailscaleAvailable && (
+            {tailscaleAvailable && !tailscaleError && (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-mono-tabular bg-violet-500/15 text-violet-300 border border-violet-500/30">
                 Tailscale Mesh Detected
+              </span>
+            )}
+            {networks.some((n) => n.id === 'net-tailscale') && tailscaleError && (
+              <span
+                title={tailscaleError}
+                className="px-2 py-0.5 rounded-full text-[10px] font-mono-tabular bg-amber-500/15 text-amber-300 border border-amber-500/30"
+              >
+                Tailscale CLI Unavailable
               </span>
             )}
           </div>
@@ -395,7 +423,7 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
                   <div className="min-w-0">
                     <div className="text-sm font-semibold truncate">{net.name}</div>
                     <div className="text-[11px] font-mono-tabular" style={{ color: 'var(--orb-text-muted)' }}>
-                      {net.cidr}
+                      {net.id === 'net-tailscale' ? `Tailscale API (${net.cidr})` : net.cidr}
                       {net.sourceIp ? ` · src ${net.sourceIp}` : ''}
                       {net.gatewayIp ? ` · gw ${net.gatewayIp}` : ''}
                     </div>
@@ -422,6 +450,13 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
                       Sweep
                     </button>
                   )}
+                  <button
+                    onClick={() => onEditNetwork(net)}
+                    className="p-1.5 rounded-lg hover:bg-cyan-500/15 text-slate-400 hover:text-cyan-300 cursor-pointer"
+                    title={net.isSystemManaged ? 'Edit Network Label & Schedule' : 'Edit Network'}
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
                   {!net.isSystemManaged && (
                     <button
                       onClick={() => void window.orb.deleteNetwork(net.id)}
@@ -433,6 +468,15 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
                   )}
                 </div>
               </div>
+
+              {net.id === 'net-tailscale' && tailscaleError && (
+                <div
+                  className="text-[11px] rounded-lg border px-2.5 py-1.5"
+                  style={{ backgroundColor: 'rgba(245, 158, 11, 0.08)', borderColor: 'rgba(245, 158, 11, 0.35)', color: '#fbbf24' }}
+                >
+                  {tailscaleError}
+                </div>
+              )}
 
               {net.scanStatus === 'scanning' && (
                 <div className="space-y-1">
@@ -463,6 +507,7 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
                     <option value={5}>Auto 5m</option>
                     <option value={10}>Auto 10m</option>
                     <option value={30}>Auto 30m</option>
+                    <option value={60}>Auto 60m</option>
                   </select>
                   <label className="flex items-center gap-1.5 cursor-pointer">
                     <input

@@ -165,8 +165,14 @@ function createIcoFromPngs(pngBuffers) {
 
 const sizes = [16, 32, 48, 64, 128, 256];
 const pngs = sizes.map((s) => ({ size: s, buf: encodePng(s, s, renderOrbRgba(s)) }));
+const orb256 = pngs.find((p) => p.size === 256).buf;
 fs.writeFileSync(path.join(outDir, 'orb.ico'), createIcoFromPngs(pngs));
-fs.writeFileSync(path.join(outDir, 'orb-256.png'), pngs.find((p) => p.size === 256).buf);
+fs.writeFileSync(path.join(outDir, 'orb-256.png'), orb256);
+
+// Keep renderer-bundled logo in sync for in-app branding & CI builds
+const rendererAssetsDir = path.resolve(process.cwd(), 'src', 'renderer', 'assets');
+fs.mkdirSync(rendererAssetsDir, { recursive: true });
+fs.writeFileSync(path.join(rendererAssetsDir, 'orb-logo.png'), orb256);
 
 // Tray status icons (healthy, degraded, critical)
 fs.writeFileSync(path.join(outDir, 'tray-ok.png'), encodePng(32, 32, renderOrbRgba(32, [34, 211, 167], [56, 189, 248])));
