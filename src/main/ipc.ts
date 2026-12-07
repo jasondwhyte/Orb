@@ -1,19 +1,26 @@
 import { dialog, ipcMain, shell } from 'electron';
+import type { IpcMainInvokeEvent } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
-import type {
-  AlertRule,
-  AppSettings,
-  BootstrapState,
-  DiscoveryOptions,
-  ExportRequest,
-  HostRecord,
-  NetworkGroup,
-  NetworkKind,
-  ProbeConfig,
-} from '../shared/types';
-import { isValidIpv4 } from '../shared/cidr';
+import type { BootstrapState, DiscoveryOptions, ExportRequest } from '../shared/types';
+import { isValidIpv4, isValidIpv6 } from '../shared/cidr';
+import {
+  validateAlertRule,
+  validateHostInput,
+  validateDnsBenchmark,
+  validateHostPatch,
+  validateNumber,
+  validateNetworkInput,
+  validateNetworkPatch,
+  validatePathMtuParams,
+  validatePingParams,
+  validatePortList,
+  validateProbeUrl,
+  validateSettingsPatch,
+  validateTraceParams,
+  validateWakeOnLan,
+} from '../shared/validation';
 import type { NativeBridge } from './nativeBridge';
 import type { OrbDatabase } from './storage/database';
 import type { AlertEngine } from './monitoring/alerts';
@@ -32,7 +39,12 @@ function isSafeHostTarget(target: string): boolean {
   return isValidIpv4(t) || SAFE_HOST_RE.test(t);
 }
 
+// never[] lets handlers declare their own argument types; each one validates what it receives.
+type IpcListener = (event: IpcMainInvokeEvent, ...args: never[]) => unknown;
+
 export interface IpcDependencies {
+  /** Only calls from Orb's own top-level renderer frame are answered. */
+  isTrustedSender: (event: IpcMainInvokeEvent) => boolean;
   native: NativeBridge;
   db: OrbDatabase;
   alerts: AlertEngine;
@@ -51,125 +63,104 @@ export interface IpcDependencies {
 }
 
 export function registerIpcHandlers(deps: IpcDependencies): void {
-  const { native, db, alerts, observatory, scheduler, tracer, getBootstrap, broadcastState, windowControls } = deps;
+  const { native, db, alerts, observatory, scheduler, tracer, getBootstrap, broadcastState, windowControls, isTrustedSender } = deps;
 
-  ipcMain.handle('orb:bootstrap', () => getBootstrap());
-  ipcMain.handle('orb:adapters:refresh', () => observatory.refreshAdapters(false));
-  ipcMain.handle('orb:monitor:setPaused', (_ev, paused: boolean) => scheduler.setPaused(Boolean(paused)));
+  const handle = (channel: string, listener: IpcListener) => {
+    ipcMain.handle(channel, (event, ...args) => {
+      if (!isTrustedSender(event)) {
+        throw new Error(`Blocked ${channel} from an untrusted frame`);
+      }
+      return listener(event, ...(args as never[]));
+    });
+  };
 
-  ipcMain.handle(
-    'orb:network:add',
-    (
-      _ev,
-      input: {
-        name: string;
-        kind: NetworkKind;
-        cidr: string;
-        color?: string;
-        sourceIp?: string;
-        autoScanMinutes?: number;
-        customTargets?: string[];
-      },
-    ) => observatory.addNetwork(input),
-  );
-  ipcMain.handle('orb:network:update', (_ev, id: string, patch: Partial<NetworkGroup>) => observatory.updateNetwork(id, patch));
-  ipcMain.handle('orb:network:delete', (_ev, id: string) => observatory.deleteNetwork(id));
-  ipcMain.handle('orb:network:scan', (_ev, networkId: string, options?: Partial<DiscoveryOptions>) =>
-    observatory.scanNetwork(networkId, options),
-  );
-  ipcMain.handle('orb:network:scanAll', (_ev, options?: Partial<DiscoveryOptions>) => observatory.scanAllNetworks(options));
+  handle('orb:bootstrap', () => getBootstrap());
+  handle('orb:adapters:refresh', () => observatory.refreshAdapters(false));
+  handle('orb:monitor:setPaused', (_ev, paused: boolean) => scheduler.setPaused(Boolean(paused)));
 
-  ipcMain.handle(
-    'orb:host:add',
-    (
-      _ev,
-      input: {
-        networkId: string;
-        ip: string;
-        alias?: string;
-        hostname?: string;
-        tags?: string[];
-        probe?: Partial<ProbeConfig>;
-        pinned?: boolean;
-        trusted?: boolean;
-      },
-    ) => {
-      const net = observatory.getNetworks().find((n) => n.id === input.networkId);
-      const probe = { ...createDefaultProbe(observatory.getSettings(), net?.sourceIp), ...(input.probe || {}) };
-      const { host } = observatory.upsertHost(input.networkId, input.ip, {
-        alias: input.alias,
-        hostname: input.hostname,
-        tags: input.tags || [],
-        pinned: input.pinned ?? false,
-        trusted: input.trusted ?? true,
-        probe,
-        discoveredBy: ['manual'],
-      });
-      scheduler.triggerHostNow(host.id);
-      broadcastState('hosts');
-      return host;
-    },
+  handle('orb:network:add', (_ev, input: unknown) => observatory.addNetwork(validateNetworkInput(input)));
+  handle('orb:network:update', (_ev, id: string, patch: unknown) => observatory.updateNetwork(id, validateNetworkPatch(patch)));
+  handle('orb:network:delete', (_ev, id: string) => observatory.deleteNetwork(id));
+  handle('orb:network:scan', (_ev, networkId: string, options?: Partial<DiscoveryOptions>) => observatory.scanNetwork(networkId, options));
+  handle('orb:network:scanAll', (_ev, options?: Partial<DiscoveryOptions>) => observatory.scanAllNetworks(options));
+  handle('orb:network:cancelScan', (_ev, networkId: unknown) => typeof networkId === 'string' && observatory.cancelScan(networkId));
+
+  handle('orb:host:add', (_ev, raw: unknown) => {
+    const input = validateHostInput(raw);
+    const net = observatory.getNetworks().find((n) => n.id === input.networkId);
+    if (!net) throw new Error('That network no longer exists');
+    const probe = { ...createDefaultProbe(observatory.getSettings(), net.sourceIp), ...input.probe };
+    const { host } = observatory.upsertHost(input.networkId, input.ip, {
+      alias: input.alias,
+      hostname: input.hostname,
+      tags: input.tags,
+      pinned: input.pinned ?? false,
+      trusted: input.trusted ?? true,
+      probe,
+      discoveredBy: ['manual'],
+    });
+    scheduler.triggerHostNow(host.id);
+    broadcastState('hosts');
+    return host;
+  });
+  handle('orb:host:update', (_ev, id: string, patch: unknown) => observatory.updateHost(id, validateHostPatch(patch)));
+  handle('orb:host:delete', (_ev, id: string) => observatory.deleteHost(id));
+  handle('orb:host:deepScan', (_ev, hostId: string, customPorts?: unknown) =>
+    observatory.deepScanHost(hostId, validatePortList(customPorts)),
   );
-  ipcMain.handle('orb:host:update', (_ev, id: string, patch: Partial<HostRecord>) => observatory.updateHost(id, patch));
-  ipcMain.handle('orb:host:delete', (_ev, id: string) => observatory.deleteHost(id));
-  ipcMain.handle('orb:host:deepScan', (_ev, hostId: string, customPorts?: number[]) => observatory.deepScanHost(hostId, customPorts));
-  ipcMain.handle('orb:host:pingNow', (_ev, hostId: string) => {
+  handle('orb:host:pingNow', (_ev, hostId: string) => {
     scheduler.triggerHostNow(hostId);
   });
-  ipcMain.handle('orb:host:history', (_ev, hostId: string, hours = 1) => {
-    const since = Date.now() - Math.max(0.05, hours) * 3600 * 1000;
+  handle('orb:host:history', (_ev, hostId: string, hours: unknown = 1) => {
+    const since = Date.now() - validateNumber(hours, 'History window (hours)', 0.05, 24 * 400) * 3600 * 1000;
     const fromDb = db.getHostHistory(hostId, since, 500);
     if (fromDb.length > 0) return fromDb;
     const h = observatory.getHost(hostId);
     return h ? h.recentSamples.filter((s) => s.t >= since) : [];
   });
-  ipcMain.handle('orb:host:wol', (_ev, mac: string, broadcastAddress?: string) => sendWakeOnLan(mac, broadcastAddress));
+  handle('orb:host:rollups', (_ev, hostId: unknown, days: unknown = 7) => {
+    if (typeof hostId !== 'string') return [];
+    return db.getHostRollups(hostId, Date.now() - validateNumber(days, 'History window (days)', 1, 730) * 24 * 3600 * 1000);
+  });
+  handle('orb:host:wol', (_ev, rawMac: unknown, rawBroadcast?: unknown) => {
+    let target: { mac: string; broadcastAddress?: string };
+    try {
+      target = validateWakeOnLan(rawMac, rawBroadcast);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+    return sendWakeOnLan(target.mac, target.broadcastAddress);
+  });
 
-  ipcMain.handle(
-    'orb:diag:ping',
-    async (
-      _ev,
-      params: {
-        target: string;
-        sourceIp?: string;
-        timeoutMs?: number;
-        payloadSize?: number;
-        ttl?: number;
-        dontFragment?: boolean;
-        count?: number;
-      },
-    ) => {
-      const count = Math.max(1, Math.min(20, params.count ?? 4));
-      const results = [];
-      for (let i = 0; i < count; i++) {
-        const r = await native.ping({
-          target: params.target,
-          sourceIp: params.sourceIp,
-          timeoutMs: params.timeoutMs ?? 1200,
-          payloadSize: params.payloadSize ?? 32,
-          ttl: params.ttl ?? 128,
-          dontFragment: Boolean(params.dontFragment),
-        });
-        results.push(r);
-        if (i + 1 < count) {
-          await new Promise((res) => setTimeout(res, 180));
-        }
+  handle('orb:diag:ping', async (_ev, raw: unknown) => {
+    const params = validatePingParams(raw);
+    const count = Math.max(1, Math.min(20, params.count ?? 4));
+    const results = [];
+    for (let i = 0; i < count; i++) {
+      const r = await native.ping({
+        target: params.target,
+        sourceIp: params.sourceIp,
+        timeoutMs: params.timeoutMs ?? 1200,
+        payloadSize: params.payloadSize ?? 32,
+        ttl: params.ttl ?? 128,
+        dontFragment: Boolean(params.dontFragment),
+      });
+      results.push(r);
+      if (i + 1 < count) {
+        await new Promise((res) => setTimeout(res, 180));
       }
-      return results;
-    },
-  );
+    }
+    return results;
+  });
 
-  ipcMain.handle(
-    'orb:diag:traceStart',
-    (_ev, params: { target: string; sourceIp?: string; maxHops?: number; intervalMs?: number; payloadSize?: number }) =>
-      tracer.startSession(params),
+  handle('orb:diag:traceStart', (_ev, raw: unknown) => tracer.startSession(validateTraceParams(raw)));
+  handle('orb:diag:traceStop', (_ev, sessionId: string) => tracer.stopSession(sessionId));
+  handle('orb:diag:pathMtu', (_ev, raw: unknown) => tracer.runPathMtu(validatePathMtuParams(raw)));
+  handle('orb:diag:http', (_ev, url: unknown, timeoutMs?: unknown) =>
+    probeHttpTiming(validateProbeUrl(url), timeoutMs === undefined ? 4500 : validateNumber(timeoutMs, 'Timeout (ms)', 500, 30_000)),
   );
-  ipcMain.handle('orb:diag:traceStop', (_ev, sessionId: string) => tracer.stopSession(sessionId));
-  ipcMain.handle('orb:diag:pathMtu', (_ev, params: { target: string; sourceIp?: string; maxMtu?: number }) =>
-    tracer.runPathMtu(params),
-  );
-  ipcMain.handle('orb:diag:http', (_ev, url: string, timeoutMs?: number) => probeHttpTiming(url, timeoutMs ?? 4500));
-  ipcMain.handle('orb:diag:dnsBenchmark', (_ev, domain: string, recordType?: 'A' | 'AAAA' | 'TXT' | 'MX') => {
+  handle('orb:diag:dnsBenchmark', (_ev, rawDomain: unknown, rawType?: unknown) => {
+    const { domain, recordType } = validateDnsBenchmark(rawDomain, rawType);
     const localDns = observatory
       .getAdapters()
       .filter((a) => a.status === 'Up')
@@ -177,26 +168,26 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     return runDnsBenchmark(domain || 'cloudflare.com', recordType || 'A', localDns);
   });
 
-  ipcMain.handle('orb:alerts:upsertRule', (_ev, rule: AlertRule) => {
-    const rules = alerts.upsertRule(rule);
+  handle('orb:alerts:upsertRule', (_ev, rule: unknown) => {
+    const rules = alerts.upsertRule(validateAlertRule(rule));
     broadcastState('alerts');
     return rules;
   });
-  ipcMain.handle('orb:alerts:deleteRule', (_ev, id: string) => {
+  handle('orb:alerts:deleteRule', (_ev, id: string) => {
     const rules = alerts.deleteRule(id);
     broadcastState('alerts');
     return rules;
   });
-  ipcMain.handle('orb:events:ackAll', () => {
+  handle('orb:events:ackAll', () => {
     const evs = alerts.acknowledgeAll();
     broadcastState('events');
     return evs;
   });
-  ipcMain.handle('orb:events:clear', () => {
+  handle('orb:events:clear', () => {
     alerts.clearEvents();
     broadcastState('events');
   });
-  ipcMain.handle('orb:alerts:testWebhook', async () => {
+  handle('orb:alerts:testWebhook', async () => {
     const settings = observatory.getSettings();
     if (!settings.webhookUrl) return { ok: false, error: 'No webhook URL configured' };
     return alerts.sendWebhook(settings.webhookUrl, settings.webhookFormat, {
@@ -210,15 +201,17 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     });
   });
 
-  ipcMain.handle('orb:snapshot:create', (_ev, name: string, networkId?: string) => observatory.createSnapshot(name, networkId));
-  ipcMain.handle('orb:snapshot:delete', (_ev, id: string) => observatory.deleteSnapshot(id));
-  ipcMain.handle('orb:snapshot:diff', (_ev, snapshotId: string) => observatory.diffSnapshot(snapshotId));
+  handle('orb:snapshot:create', (_ev, name: string, networkId?: string) => observatory.createSnapshot(name, networkId));
+  handle('orb:snapshot:delete', (_ev, id: string) => observatory.deleteSnapshot(id));
+  handle('orb:snapshot:diff', (_ev, snapshotId: string) => observatory.diffSnapshot(snapshotId));
 
-  ipcMain.handle('orb:settings:update', (_ev, patch: Partial<AppSettings>) => observatory.updateSettings(patch));
-  ipcMain.handle('orb:storage:stats', () => db.getStorageStats());
-  ipcMain.handle('orb:storage:prune', (_ev, hours: number) => db.pruneHistory(hours));
+  handle('orb:settings:update', (_ev, patch: unknown) => observatory.updateSettings(validateSettingsPatch(patch)));
+  handle('orb:storage:stats', () => db.getStorageStats());
+  handle('orb:storage:prune', (_ev, hours: unknown) =>
+    db.pruneHistory(validateNumber(hours, 'Retention (hours)', 1, 24 * 365), observatory.getSettings().rollupRetentionDays),
+  );
 
-  ipcMain.handle('orb:export', async (_ev, req: ExportRequest) => {
+  handle('orb:export', async (_ev, req: ExportRequest) => {
     const { content, extension } = generateExportContent(req, observatory.getNetworks(), observatory.getHosts(), alerts.getEvents());
     const dateStamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const { canceled, filePath } = await dialog.showSaveDialog({
@@ -231,16 +224,24 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     return { saved: true, filePath };
   });
 
-  ipcMain.handle('orb:win:launchTool', async (_ev, params: { tool: 'rdp' | 'ssh' | 'smb' | 'http' | 'https'; target: string; port?: number }) => {
-    const target = params.target.trim();
-    if (!isSafeHostTarget(target)) {
+  handle('orb:win:launchTool', async (_ev, params: { tool: 'rdp' | 'ssh' | 'smb' | 'http' | 'https'; target: string; port?: number }) => {
+    const target = typeof params?.target === 'string' ? params.target.trim() : '';
+    // IPv6 literals only for tools that take one as-is; Explorer and mstsc don't. No zone ids: they'd need escaping.
+    const v6 = isValidIpv6(target) && !target.includes('%');
+    if (v6 && !['http', 'https', 'ssh'].includes(params.tool)) {
+      return { ok: false, error: `${params.tool.toUpperCase()} doesn't take IPv6 addresses here; use the IPv4 address or name` };
+    }
+    if (!v6 && !isSafeHostTarget(target)) {
       return { ok: false, error: 'Invalid host target' };
+    }
+    if (params.port !== undefined && !(Number.isInteger(params.port) && params.port >= 1 && params.port <= 65535)) {
+      return { ok: false, error: 'Invalid port' };
     }
 
     try {
       if (params.tool === 'http' || params.tool === 'https') {
         const portSuffix = params.port && params.port !== 80 && params.port !== 443 ? `:${params.port}` : '';
-        await shell.openExternal(`${params.tool}://${target}${portSuffix}`);
+        await shell.openExternal(`${params.tool}://${v6 ? `[${target}]` : target}${portSuffix}`);
         return { ok: true };
       }
       if (params.tool === 'rdp') {
@@ -267,9 +268,9 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     }
   });
 
-  ipcMain.handle('orb:win:minimize', () => windowControls.minimize());
-  ipcMain.handle('orb:win:toggleMaximize', () => windowControls.toggleMaximize());
-  ipcMain.handle('orb:win:close', () => windowControls.close());
-  ipcMain.handle('orb:win:toggleHud', () => windowControls.toggleHud());
-  ipcMain.handle('orb:win:focusMain', (_ev, hostId?: string) => windowControls.focusMain(hostId));
+  handle('orb:win:minimize', () => windowControls.minimize());
+  handle('orb:win:toggleMaximize', () => windowControls.toggleMaximize());
+  handle('orb:win:close', () => windowControls.close());
+  handle('orb:win:toggleHud', () => windowControls.toggleHud());
+  handle('orb:win:focusMain', (_ev, hostId?: string) => windowControls.focusMain(hostId));
 }

@@ -1,17 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import {
-  Database,
-  Download,
-  Palette,
-  Send,
-  Settings,
-  Sliders,
-  Trash2,
-  Volume2,
-} from 'lucide-react';
+import { Database, Download, Palette, Send, Settings, Sliders, Trash2, Volume2 } from 'lucide-react';
 import type { AppSettings, ThemeId } from '@shared/types';
 import { formatBytes } from '../utils/format';
 import { playTelemetryCue } from '../utils/audio';
+import { isQuietTime } from '@shared/alerting';
 
 interface SettingsViewProps {
   settings: AppSettings | null;
@@ -25,6 +17,29 @@ const THEMES: Array<{ id: ThemeId; name: string; preview: [string, string, strin
   { id: 'phosphor', name: 'Phosphor Tactical', preview: ['#040806', '#34d399', '#2dd4bf'] },
   { id: 'daylight', name: 'Daylight Instrument', preview: ['#f1f5f9', '#059669', '#0284c7'] },
 ];
+
+/**
+ * A time box that keeps what you type and saves when you leave it or press Enter. Saving on every keystroke
+ * would round-trip through the main process and reset the box mid-entry, so typing 1145 could save 17:00.
+ * It remounts when the stored value changes, so a change saved elsewhere shows up.
+ */
+const TimeField: React.FC<{ label: string; value: string; onCommit: (value: string) => void }> = ({ label, value, onCommit }) => {
+  const commit = (el: HTMLInputElement) => {
+    if (el.value && el.value !== value) onCommit(el.value);
+  };
+  return (
+    <input
+      key={value}
+      type="time"
+      aria-label={label}
+      defaultValue={value}
+      onBlur={(e) => commit(e.currentTarget)}
+      onKeyDown={(e) => e.key === 'Enter' && commit(e.currentTarget)}
+      className="h-8 px-2 rounded-lg border font-mono-tabular"
+      style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+    />
+  );
+};
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, osVersion }) => {
   const [storage, setStorage] = useState<{ engine: string; dbPath: string; sizeBytes: number; sampleCount: number } | null>(null);
@@ -77,7 +92,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
       )}
 
       {/* Themes */}
-      <section className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+      <section
+        className="rounded-2xl border p-4 space-y-3"
+        style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+      >
         <div className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
           <Palette className="w-4 h-4 text-emerald-400" /> Instrument Theme
         </div>
@@ -107,13 +125,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
       </section>
 
       {/* Monitoring & ICMP Defaults */}
-      <section className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+      <section
+        className="rounded-2xl border p-4 space-y-3"
+        style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+      >
         <div className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
           <Sliders className="w-4 h-4 text-cyan-400" /> Probe Engine &amp; Health Thresholds
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Default Interval (ms)</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Default Interval (ms)
+            </label>
             <input
               type="number"
               min={250}
@@ -126,7 +149,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
             />
           </div>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>ICMP Timeout (ms)</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              ICMP Timeout (ms)
+            </label>
             <input
               type="number"
               min={200}
@@ -139,7 +164,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
             />
           </div>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Payload Bytes</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Payload Bytes
+            </label>
             <input
               type="number"
               min={0}
@@ -151,7 +178,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
             />
           </div>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Default TTL</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Default TTL
+            </label>
             <input
               type="number"
               min={1}
@@ -163,7 +192,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
             />
           </div>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Degraded RTT (ms)</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Degraded RTT (ms)
+            </label>
             <input
               type="number"
               min={10}
@@ -175,7 +206,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
             />
           </div>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Degraded Loss (%)</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Degraded Loss (%)
+            </label>
             <input
               type="number"
               min={1}
@@ -187,7 +220,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
             />
           </div>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Offline After Fails</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Offline After Fails
+            </label>
             <input
               type="number"
               min={1}
@@ -211,7 +246,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
       </section>
 
       {/* Windows Behavior & Audio */}
-      <section className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+      <section
+        className="rounded-2xl border p-4 space-y-3"
+        style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+      >
         <div className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
           <Volume2 className="w-4 h-4 text-indigo-400" /> Windows Desktop &amp; Audio Telemetry
         </div>
@@ -271,10 +309,56 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
             </button>
           </div>
         </div>
+
+        {/* Quiet hours */}
+        <div className="pt-3 border-t space-y-2 text-xs" style={{ borderColor: 'var(--orb-border)' }}>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.quietHours.enabled}
+                onChange={(e) => patch({ quietHours: { ...settings.quietHours, enabled: e.target.checked } })}
+                className="accent-emerald-400"
+              />
+              <span>Quiet hours</span>
+            </label>
+            <span style={{ color: 'var(--orb-text-muted)' }}>from</span>
+            <TimeField
+              label="Quiet hours start"
+              value={settings.quietHours.start}
+              onCommit={(start) => patch({ quietHours: { ...settings.quietHours, start } })}
+            />
+            <span style={{ color: 'var(--orb-text-muted)' }}>to</span>
+            <TimeField
+              label="Quiet hours end"
+              value={settings.quietHours.end}
+              onCommit={(end) => patch({ quietHours: { ...settings.quietHours, end } })}
+            />
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.quietHours.allowCritical}
+                onChange={(e) => patch({ quietHours: { ...settings.quietHours, allowCritical: e.target.checked } })}
+                className="accent-emerald-400"
+              />
+              <span>Still notify for critical alerts</span>
+            </label>
+            {isQuietTime(settings.quietHours) && (
+              <span className="px-1.5 py-0.5 rounded text-[10.5px] bg-indigo-500/15 text-indigo-300">Quiet now</span>
+            )}
+          </div>
+          <p className="text-[11px]" style={{ color: 'var(--orb-text-dim)' }}>
+            Holds back Windows toasts and sounds in this window (this PC&apos;s time). Alerts still appear in Events, and webhooks still
+            fire.
+          </p>
+        </div>
       </section>
 
       {/* Outbound Webhooks */}
-      <section className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+      <section
+        className="rounded-2xl border p-4 space-y-3"
+        style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+      >
         <div className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
           <Send className="w-4 h-4 text-amber-400" /> Alert Webhook Integration
         </div>
@@ -313,7 +397,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
       </section>
 
       {/* SQLite Storage & Full Export Suite */}
-      <section className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+      <section
+        className="rounded-2xl border p-4 space-y-3"
+        style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+      >
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
             <Database className="w-4 h-4 text-emerald-400" /> Telemetry Persistence &amp; Reports
@@ -333,13 +420,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="flex items-center gap-2 text-xs">
-            <span style={{ color: 'var(--orb-text-muted)' }}>History Retention (hours):</span>
+            <span style={{ color: 'var(--orb-text-muted)' }}>Every probe (hours):</span>
             <input
               type="number"
               min={1}
               max={720}
               defaultValue={settings.historyRetentionHours}
               onBlur={(e) => patch({ historyRetentionHours: Math.max(1, Number(e.target.value) || 24) })}
+              title="Individual probe results, used by the 1H/6H/24H charts"
+              className="w-20 h-8 px-2 rounded-lg border font-mono-tabular"
+              style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+            />
+            <span style={{ color: 'var(--orb-text-muted)' }}>Hourly summaries (days):</span>
+            <input
+              type="number"
+              min={7}
+              max={730}
+              defaultValue={settings.rollupRetentionDays}
+              onBlur={(e) => patch({ rollupRetentionDays: Math.min(730, Math.max(7, Math.round(Number(e.target.value)) || 90)) })}
+              title="Uptime and average latency per hour, used by the 7D/30D charts"
               className="w-20 h-8 px-2 rounded-lg border font-mono-tabular"
               style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
             />

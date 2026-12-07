@@ -35,11 +35,16 @@ export function probeTcpConnect(
     socket.on('timeout', () => done(false, 'TimedOut', null));
     socket.on('error', (err) => done(false, err.message.slice(0, 40) || 'Refused', null));
 
+    // A source address only works for a target of the same family: binding an IPv4 source to reach an
+    // IPv6 target (or the reverse) fails every time. Hostnames resolve in the source's family.
+    const sourceFamily = localAddress ? net.isIP(localAddress) : 0;
+    const targetFamily = net.isIP(host);
+    const bind = sourceFamily !== 0 && (targetFamily === 0 || targetFamily === sourceFamily);
     try {
       socket.connect({
         host,
         port,
-        localAddress: localAddress || undefined,
+        ...(bind ? { localAddress, family: sourceFamily } : {}),
       });
     } catch (err) {
       done(false, err instanceof Error ? err.message : 'ConnectError', null);
@@ -151,7 +156,8 @@ export async function probeHttpTiming(urlInput: string, timeoutMs = 4000, expect
           const cert = tlsSock.getPeerCertificate();
           if (cert && Object.keys(cert).length > 0) {
             tlsSubject = typeof cert.subject?.CN === 'string' ? cert.subject.CN : undefined;
-            tlsIssuer = typeof cert.issuer?.O === 'string' ? cert.issuer.O : typeof cert.issuer?.CN === 'string' ? cert.issuer.CN : undefined;
+            tlsIssuer =
+              typeof cert.issuer?.O === 'string' ? cert.issuer.O : typeof cert.issuer?.CN === 'string' ? cert.issuer.CN : undefined;
             if (cert.valid_to) {
               tlsValidTo = cert.valid_to;
               const exp = Date.parse(cert.valid_to);

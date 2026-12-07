@@ -124,6 +124,23 @@ export interface ProbeSample {
   httpStatus?: number;
 }
 
+/** What the UI may send to change a host. null clears mutedUntil / latencyThresholdMs. */
+export type HostPatch = Partial<Omit<HostRecord, 'mutedUntil' | 'latencyThresholdMs'>> & {
+  mutedUntil?: number | null;
+  latencyThresholdMs?: number | null;
+};
+
+/** One hour of probe results for a host. */
+export interface HourlyRollup {
+  /** Start of the hour, epoch ms (UTC). */
+  t: number;
+  sent: number;
+  ok: number;
+  avgRttMs: number | null;
+  minRttMs: number | null;
+  maxRttMs: number | null;
+}
+
 export interface HostStats {
   sent: number;
   received: number;
@@ -147,20 +164,31 @@ export interface HostRecord {
   id: string;
   networkId: string;
   ip: string;
-  ipv6?: string;
+  /** IPv6 addresses seen for this device's MAC in the Windows neighbour cache, most useful first. */
+  ipv6Addresses?: string[];
   mac?: string;
   previousMacs?: string[];
+  /** Addresses this device used before (DHCP changes), newest last. */
+  previousIps?: string[];
+  /** Another device now uses this record's IP; it is not probed until its MAC shows up again. */
+  stale?: boolean;
   vendor?: string;
   hostname?: string;
   alias?: string;
   notes?: string;
   tags: string[];
   deviceClass: DeviceClass;
+  /** True once the user picks a device type by hand; discovery then leaves deviceClass alone. */
+  deviceClassLocked?: boolean;
   osGuess?: string;
   status: HostStatus;
   trusted: boolean;
   pinned: boolean;
   muted: boolean;
+  /** Alerts for this host are snoozed until this time (epoch ms). */
+  mutedUntil?: number;
+  /** "Slow" for this host: overrides the global degraded latency and the latency alert threshold. */
+  latencyThresholdMs?: number;
   monitoringEnabled: boolean;
   discoveredBy: string[]; // 'icmp' | 'arp' | 'mdns' | 'ssdp' | 'netbios' | 'tailscale' | 'manual'
   mdnsServices?: string[];
@@ -204,6 +232,9 @@ export type EventKind =
   | 'tls_expiring'
   | 'nic_changed'
   | 'scan_completed'
+  | 'scan_limited'
+  | 'ip_changed'
+  | 'engine_status'
   | 'snapshot_created';
 
 export interface OrbEvent {
@@ -220,12 +251,7 @@ export interface OrbEvent {
 }
 
 export type AlertConditionType =
-  | 'host_offline'
-  | 'latency_above'
-  | 'loss_above'
-  | 'new_unknown_device'
-  | 'mac_changed'
-  | 'tls_expiring_days';
+  'host_offline' | 'latency_above' | 'loss_above' | 'new_unknown_device' | 'mac_changed' | 'tls_expiring_days';
 
 export interface AlertRule {
   id: string;
@@ -381,6 +407,8 @@ export interface AppSettings {
   degradedLossPct: number;
   offlineAfterFailures: number;
   historyRetentionHours: number;
+  /** How long hourly summaries (uptime, average latency) are kept; they back the 7- and 30-day views. */
+  rollupRetentionDays: number;
   minimizeToTray: boolean;
   windowsNotifications: boolean;
   soundEnabled: boolean;
@@ -389,6 +417,17 @@ export interface AppSettings {
   webhookFormat: 'generic' | 'discord' | 'slack' | 'teams';
   discoveryDefaults: DiscoveryOptions;
   autoDiscoverOnStartup: boolean;
+  quietHours: QuietHours;
+}
+
+/** Local-time window in which desktop toasts and sounds are held back. Events are still logged; webhooks still fire. */
+export interface QuietHours {
+  enabled: boolean;
+  /** "HH:MM", 24-hour local time. */
+  start: string;
+  end: string;
+  /** Let critical alerts (e.g. a host going down) through anyway. */
+  allowCritical: boolean;
 }
 
 export interface TelemetryTickPayload {
@@ -398,7 +437,8 @@ export interface TelemetryTickPayload {
     id: string;
     status: HostStatus;
     stats: HostStats;
-    latestSample: ProbeSample;
+    /** Absent when the status changed without a new probe (e.g. the network's adapter went down). */
+    latestSample?: ProbeSample;
   }>;
   summary: GlobalSummary;
 }
@@ -431,6 +471,15 @@ export interface BootstrapState {
   settings: AppSettings;
   summary: GlobalSummary;
   tailscaleAvailable: boolean;
+  tailscaleError?: string;
+  engine: EngineStatus;
+}
+
+export interface EngineStatus {
+  /** True while the native Win32 probe engine is running and answering. */
+  ok: boolean;
+  /** Why the engine is unavailable, in words a user can act on. */
+  error?: string;
 }
 
 export interface NativePingResult {
@@ -454,6 +503,18 @@ export interface NativeArpEntry {
   interfaceIndex?: number;
   type?: string;
   rttMs?: number;
+}
+
+export interface NativeNeighborEntry {
+  /** Address without the zone suffix. */
+  ip: string;
+  /** Address with its zone (fe80::1%12) when it has one. */
+  scopedIp: string;
+  family: 4 | 6;
+  mac: string | null;
+  interfaceIndex: number;
+  state: 'unreachable' | 'incomplete' | 'probe' | 'delay' | 'stale' | 'reachable' | 'permanent' | 'unknown';
+  isRouter: boolean;
 }
 
 export interface ExportRequest {

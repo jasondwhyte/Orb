@@ -8,6 +8,7 @@ import {
   Plus,
   Radar,
   RefreshCw,
+  Square,
   Route,
   Settings,
   Shield,
@@ -74,10 +75,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="flex flex-col min-h-0 flex-1">
         {/* Primary Navigation */}
         <div className="p-2.5 space-y-0.5">
-          <div
-            className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-widest"
-            style={{ color: 'var(--orb-text-dim)' }}
-          >
+          <div className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-widest" style={{ color: 'var(--orb-text-dim)' }}>
             Observatory
           </div>
           {NAV_ITEMS.map((item) => {
@@ -104,10 +102,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {unackAlerts}
                     </span>
                   )}
-                  <span
-                    className="text-[10px] font-mono-tabular opacity-45"
-                    style={{ color: 'var(--orb-text-dim)' }}
-                  >
+                  <span className="text-[10px] font-mono-tabular opacity-45" style={{ color: 'var(--orb-text-dim)' }}>
                     {item.keyHint}
                   </span>
                 </span>
@@ -121,10 +116,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Multi-Network Orbit Selector */}
         <div className="p-2.5 flex flex-col min-h-0 flex-1">
           <div className="flex items-center justify-between px-2 pb-2">
-            <span
-              className="text-[10px] font-semibold uppercase tracking-widest"
-              style={{ color: 'var(--orb-text-dim)' }}
-            >
+            <span className="text-[10px] font-semibold uppercase tracking-widest" style={{ color: 'var(--orb-text-dim)' }}>
               Networks ({networks.length})
             </span>
             <button
@@ -157,8 +149,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {networks.map((net) => {
               const counts = countByNet(net.id);
               const selected = selectedNetworkId === net.id;
-              const KindIcon =
-                net.kind === 'vpn' ? Shield : net.kind === 'wan' ? Globe : net.kind === 'virtual' ? Sliders : Wifi;
+              const KindIcon = net.kind === 'vpn' ? Shield : net.kind === 'wan' ? Globe : net.kind === 'virtual' ? Sliders : Wifi;
 
               return (
                 <div
@@ -189,14 +180,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          onScanNetwork(net.id);
+                          if (net.scanStatus === 'scanning') void window.orb.cancelScan(net.id);
+                          else onScanNetwork(net.id);
                         }}
-                        title={`Sweep ${net.name}`}
-                        className="p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-slate-500/20 transition-all cursor-pointer"
+                        title={net.scanStatus === 'scanning' ? `Stop sweeping ${net.name} (${net.scanProgress}%)` : `Sweep ${net.name}`}
+                        aria-label={net.scanStatus === 'scanning' ? `Stop sweeping ${net.name}` : `Sweep ${net.name}`}
+                        className={`p-1 rounded group-hover:opacity-100 hover:bg-slate-500/20 transition-all cursor-pointer ${
+                          net.scanStatus === 'scanning' ? 'opacity-100' : 'opacity-0'
+                        }`}
                       >
-                        <RefreshCw
-                          className={`w-3 h-3 ${net.scanStatus === 'scanning' ? 'animate-spin text-indigo-400 opacity-100' : ''}`}
-                        />
+                        {net.scanStatus === 'scanning' ? (
+                          <>
+                            <RefreshCw className="w-3 h-3 animate-spin text-indigo-400 group-hover:hidden" />
+                            <Square className="w-3 h-3 text-rose-400 hidden group-hover:block" />
+                          </>
+                        ) : (
+                          <RefreshCw className="w-3 h-3" />
+                        )}
                       </button>
                       <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--orb-text-muted)' }}>
                         <span className="text-emerald-400">{counts.online}</span>/{counts.total}
@@ -204,7 +204,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </div>
                   </div>
 
-                  <div className="mt-1 flex items-center justify-between text-[10px] font-mono-tabular" style={{ color: 'var(--orb-text-dim)' }}>
+                  <div
+                    className="mt-1 flex items-center justify-between text-[10px] font-mono-tabular"
+                    style={{ color: 'var(--orb-text-dim)' }}
+                  >
                     <span className="truncate">{net.cidr}</span>
                     {counts.offline > 0 && <span className="text-rose-400">{counts.offline} down</span>}
                   </div>

@@ -7,6 +7,8 @@ import type {
   DnsBenchmarkEntry,
   ExportRequest,
   HostRecord,
+  HostPatch,
+  HourlyRollup,
   HttpTimingResult,
   NativePingResult,
   NetworkAdapterInfo,
@@ -39,8 +41,13 @@ export interface OrbApi {
   }) => Promise<NetworkGroup>;
   updateNetwork: (id: string, patch: Partial<NetworkGroup>) => Promise<NetworkGroup | null>;
   deleteNetwork: (id: string) => Promise<boolean>;
-  scanNetwork: (networkId: string, options?: Partial<DiscoveryOptions>) => Promise<{ foundCount: number; newCount: number }>;
+  scanNetwork: (
+    networkId: string,
+    options?: Partial<DiscoveryOptions>,
+  ) => Promise<{ foundCount: number; newCount: number; limitedNote?: string; cancelled?: boolean }>;
   scanAllNetworks: (options?: Partial<DiscoveryOptions>) => Promise<void>;
+  /** Stop a running sweep after its current batch; devices found so far are kept. */
+  cancelScan: (networkId: string) => Promise<boolean>;
 
   // Hosts
   addHost: (input: {
@@ -53,11 +60,13 @@ export interface OrbApi {
     pinned?: boolean;
     trusted?: boolean;
   }) => Promise<HostRecord>;
-  updateHost: (id: string, patch: Partial<HostRecord>) => Promise<HostRecord | null>;
+  updateHost: (id: string, patch: HostPatch) => Promise<HostRecord | null>;
   deleteHost: (id: string) => Promise<boolean>;
   deepScanHost: (hostId: string, customPorts?: number[]) => Promise<HostRecord | null>;
   pingHostNow: (hostId: string) => Promise<void>;
   getHostHistory: (hostId: string, hours?: number) => Promise<ProbeSample[]>;
+  /** Hourly summaries (sent/ok/latency) for the last `days` days. */
+  getHostRollups: (hostId: string, days: number) => Promise<HourlyRollup[]>;
   sendWol: (mac: string, broadcastAddress?: string) => Promise<{ ok: boolean; error?: string }>;
 
   // Diagnostics Workbench
@@ -70,7 +79,13 @@ export interface OrbApi {
     dontFragment?: boolean;
     count?: number;
   }) => Promise<NativePingResult[]>;
-  startTrace: (params: { target: string; sourceIp?: string; maxHops?: number; intervalMs?: number; payloadSize?: number }) => Promise<TraceSessionState>;
+  startTrace: (params: {
+    target: string;
+    sourceIp?: string;
+    maxHops?: number;
+    intervalMs?: number;
+    payloadSize?: number;
+  }) => Promise<TraceSessionState>;
   stopTrace: (sessionId: string) => Promise<void>;
   runPathMtu: (params: { target: string; sourceIp?: string; maxMtu?: number }) => Promise<PathMtuResult>;
   runHttpProbe: (url: string, timeoutMs?: number) => Promise<HttpTimingResult>;
@@ -93,7 +108,11 @@ export interface OrbApi {
   exportReport: (req: ExportRequest) => Promise<{ saved: boolean; filePath?: string }>;
 
   // Windows Native Launchers & Window Controls
-  launchTool: (params: { tool: 'rdp' | 'ssh' | 'smb' | 'http' | 'https'; target: string; port?: number }) => Promise<{ ok: boolean; error?: string }>;
+  launchTool: (params: {
+    tool: 'rdp' | 'ssh' | 'smb' | 'http' | 'https';
+    target: string;
+    port?: number;
+  }) => Promise<{ ok: boolean; error?: string }>;
   windowMinimize: () => Promise<void>;
   windowToggleMaximize: () => Promise<boolean>;
   windowClose: () => Promise<void>;
@@ -126,6 +145,7 @@ const api: OrbApi = {
   deleteNetwork: (id) => ipcRenderer.invoke('orb:network:delete', id),
   scanNetwork: (networkId, options) => ipcRenderer.invoke('orb:network:scan', networkId, options),
   scanAllNetworks: (options) => ipcRenderer.invoke('orb:network:scanAll', options),
+  cancelScan: (networkId) => ipcRenderer.invoke('orb:network:cancelScan', networkId),
 
   addHost: (input) => ipcRenderer.invoke('orb:host:add', input),
   updateHost: (id, patch) => ipcRenderer.invoke('orb:host:update', id, patch),
@@ -133,6 +153,7 @@ const api: OrbApi = {
   deepScanHost: (hostId, customPorts) => ipcRenderer.invoke('orb:host:deepScan', hostId, customPorts),
   pingHostNow: (hostId) => ipcRenderer.invoke('orb:host:pingNow', hostId),
   getHostHistory: (hostId, hours) => ipcRenderer.invoke('orb:host:history', hostId, hours),
+  getHostRollups: (hostId, days) => ipcRenderer.invoke('orb:host:rollups', hostId, days),
   sendWol: (mac, broadcastAddress) => ipcRenderer.invoke('orb:host:wol', mac, broadcastAddress),
 
   runAdhocPing: (params) => ipcRenderer.invoke('orb:diag:ping', params),

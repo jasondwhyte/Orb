@@ -9,6 +9,7 @@ import { AddNetworkModal } from './components/AddNetworkModal';
 import { AddHostModal } from './components/AddHostModal';
 import { ToastStack } from './components/ToastStack';
 import { MiniHud } from './components/MiniHud';
+import { OrbLogo } from './components/OrbLogo';
 import { OrbitalRadarView } from './views/OrbitalRadarView';
 import { PulseMatrixView } from './views/PulseMatrixView';
 import { DiscoveryLabView } from './views/DiscoveryLabView';
@@ -30,10 +31,7 @@ export const App: React.FC = () => {
 const ObservatoryShell: React.FC = () => {
   const store = useOrbStore();
 
-  const selectedHost = useMemo(
-    () => store.hosts.find((h) => h.id === store.selectedHostId) || null,
-    [store.hosts, store.selectedHostId],
-  );
+  const selectedHost = useMemo(() => store.hosts.find((h) => h.id === store.selectedHostId) || null, [store.hosts, store.selectedHostId]);
 
   const selectedHostNetwork = useMemo(
     () => (selectedHost ? store.networks.find((n) => n.id === selectedHost.networkId) : undefined),
@@ -45,8 +43,7 @@ const ObservatoryShell: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const inInput =
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -66,8 +63,10 @@ const ObservatoryShell: React.FC = () => {
       if (e.key === 'Escape') {
         if (store.paletteOpen) store.setPaletteOpen(false);
         else if (store.addHostOpen) store.setAddHostOpen(false);
-        else if (store.addNetworkOpen) store.setAddNetworkOpen(false);
-        else if (store.selectedHostId) store.setSelectedHostId(null);
+        else if (store.addNetworkOpen) {
+          store.setAddNetworkOpen(false);
+          store.setEditingNetwork(null);
+        } else if (store.selectedHostId) store.setSelectedHostId(null);
         return;
       }
 
@@ -94,12 +93,22 @@ const ObservatoryShell: React.FC = () => {
     store.setHudOpen(open);
   };
 
+  const openAddNetwork = () => {
+    store.setEditingNetwork(null);
+    store.setAddNetworkOpen(true);
+  };
+
+  const closeNetworkModal = () => {
+    store.setAddNetworkOpen(false);
+    store.setEditingNetwork(null);
+  };
+
   if (!store.loaded) {
     return (
       <div className="h-full w-full flex flex-col items-center justify-center gap-3" style={{ backgroundColor: 'var(--orb-bg)' }}>
-        <div className="relative w-14 h-14 flex items-center justify-center">
-          <span className="absolute inset-0 rounded-full border-2 border-emerald-400/40 orb-pulse" />
-          <span className="w-5 h-5 rounded-full bg-emerald-400 shadow-[0_0_24px_rgba(34,211,167,0.8)]" />
+        <div className="relative w-16 h-16 flex items-center justify-center">
+          <span className="absolute inset-0 rounded-full border-2 border-emerald-400/35 orb-pulse" />
+          <OrbLogo size={56} />
         </div>
         <div className="text-sm font-semibold tracking-widest uppercase">Initializing Orb Telemetry Core</div>
         <div className="text-xs font-mono-tabular" style={{ color: 'var(--orb-text-dim)' }}>
@@ -123,6 +132,17 @@ const ObservatoryShell: React.FC = () => {
         onToggleHud={() => void handleToggleHud()}
       />
 
+      {!store.engine.ok && (
+        <div
+          role="alert"
+          className="px-4 py-2 text-xs border-b flex items-center gap-2"
+          style={{ backgroundColor: 'rgba(244,63,94,0.12)', borderColor: 'rgba(244,63,94,0.35)', color: '#fda4af' }}
+        >
+          <span className="font-semibold uppercase tracking-wider text-[10px]">Probe engine offline</span>
+          <span style={{ color: 'var(--orb-text-muted)' }}>{store.engine.error || 'Pings, ARP sweeps and traces are paused.'}</span>
+        </div>
+      )}
+
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <Sidebar
           activeView={store.activeView}
@@ -132,7 +152,7 @@ const ObservatoryShell: React.FC = () => {
           selectedNetworkId={store.selectedNetworkId}
           onSelectNetwork={store.setSelectedNetworkId}
           onScanNetwork={(id) => void window.orb.scanNetwork(id)}
-          onOpenAddNetwork={() => store.setAddNetworkOpen(true)}
+          onOpenAddNetwork={openAddNetwork}
           onOpenAddHost={() => store.setAddHostOpen(true)}
           unackAlerts={store.summary.unacknowledgedAlerts}
         />
@@ -176,13 +196,16 @@ const ObservatoryShell: React.FC = () => {
               networks={store.networks}
               settings={store.settings}
               tailscaleAvailable={store.tailscaleAvailable}
-              onOpenAddNetwork={() => store.setAddNetworkOpen(true)}
+              tailscaleError={store.tailscaleError}
+              onOpenAddNetwork={openAddNetwork}
+              onEditNetwork={(net) => {
+                store.setEditingNetwork(net);
+                store.setAddNetworkOpen(true);
+              }}
             />
           )}
 
-          {store.activeView === 'path' && (
-            <PathRadarView adapters={store.adapters} traceState={store.traceState} />
-          )}
+          {store.activeView === 'path' && <PathRadarView adapters={store.adapters} traceState={store.traceState} />}
 
           {store.activeView === 'events' && (
             <EventsAlertsView
@@ -211,6 +234,7 @@ const ObservatoryShell: React.FC = () => {
               store.setActiveView('matrix');
             }}
             isCompared={store.compareHostIds.includes(selectedHost.id)}
+            defaultSlowMs={store.settings?.degradedRttMs}
           />
         )}
       </div>
@@ -229,7 +253,7 @@ const ObservatoryShell: React.FC = () => {
         onScanAll={() => void window.orb.scanAllNetworks()}
         onTogglePause={() => void window.orb.setPaused(!store.paused)}
         onToggleHud={() => void handleToggleHud()}
-        onOpenAddNetwork={() => store.setAddNetworkOpen(true)}
+        onOpenAddNetwork={openAddNetwork}
         onOpenAddHost={() => store.setAddHostOpen(true)}
         onTraceTarget={(t) => store.launchTraceForHost(t)}
         onQuickSnapshot={() => void window.orb.createSnapshot(`Snapshot ${new Date().toLocaleTimeString()}`)}
@@ -238,7 +262,8 @@ const ObservatoryShell: React.FC = () => {
 
       <AddNetworkModal
         open={store.addNetworkOpen}
-        onClose={() => store.setAddNetworkOpen(false)}
+        editingNetwork={store.editingNetwork}
+        onClose={closeNetworkModal}
         adapters={store.adapters}
       />
 

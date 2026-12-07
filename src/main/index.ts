@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, Tray, nativeImage, screen } from 'electron';
+import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, screen, session, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,6 +11,7 @@ import { ObservatoryManager } from './discovery/manager';
 import { MonitorScheduler } from './monitoring/scheduler';
 import { TraceManager } from './monitoring/traceroute';
 import { registerIpcHandlers } from './ipc';
+import { createRendererUrlCheck, hardenSession, installAppHardening, isTrustedIpcSender } from './security';
 
 // Single instance lock on Windows
 const gotLock = app.requestSingleInstanceLock();
@@ -18,7 +19,9 @@ if (!gotLock) {
   app.quit();
 }
 
-app.setAppUserModelId('com.analogproblems.orb');
+// A Microsoft Store (MSIX) install already has an app ID from its package; overriding it there
+// detaches the process from that identity, which can break toasts and taskbar grouping.
+if (!process.windowsStore) app.setAppUserModelId('com.analogproblems.orb');
 
 let mainWindow: BrowserWindow | null = null;
 let hudWindow: BrowserWindow | null = null;
@@ -76,13 +79,14 @@ function getBootstrap(): BootstrapState {
     settings: observatory.getSettings(),
     summary: scheduler.getSummary(),
     tailscaleAvailable: observatory.isTailscaleAvailable(),
+    tailscaleError: observatory.getTailscaleError(),
+    engine: native.getStatus(),
   };
 }
 
 function updateTrayFromSummary(summary: GlobalSummary): void {
   if (!tray) return;
-  const nextState: 'ok' | 'warn' | 'crit' =
-    summary.offlineHosts > 0 ? 'crit' : summary.degradedHosts > 0 ? 'warn' : 'ok';
+  const nextState: 'ok' | 'warn' | 'crit' = summary.offlineHosts > 0 ? 'crit' : summary.degradedHosts > 0 ? 'warn' : 'ok';
 
   if (nextState !== lastTrayState) {
     lastTrayState = nextState;
@@ -114,7 +118,9 @@ function createMainWindow(): BrowserWindow {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
+      webviewTag: false,
+      spellcheck: false,
     },
   });
 
@@ -162,7 +168,9 @@ function toggleMiniHud(): boolean {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
+      webviewTag: false,
+      spellcheck: false,
     },
   });
 
@@ -229,6 +237,9 @@ function setupTray(): void {
   });
 }
 
+const isRendererUrl = createRendererUrlCheck(getRendererUrl());
+installAppHardening(app, isRendererUrl, (url) => void shell.openExternal(url));
+
 app.on('second-instance', () => {
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore();
@@ -237,110 +248,152 @@ app.on('second-instance', () => {
   }
 });
 
-app.whenReady().then(async () => {
-  const dataDir = path.join(app.getPath('userData'), 'data');
-  native = new NativeBridge();
-  native.start();
+app
+  .whenReady()
+  .then(async () => {
+    hardenSession(session.defaultSession);
+    const dataDir = path.join(app.getPath('userData'), 'data');
+    native = new NativeBridge();
+    // start() records a failure instead of throwing, so the window still opens and can explain it.
+    native.start();
 
-  db = new OrbDatabase(dataDir);
+    db = new OrbDatabase(dataDir);
 
-  alerts = new AlertEngine(
-    db,
-    () => observatory.getSettings(),
-    (event, notifyWindows, playSound) => {
-      broadcast('orb:event:new', { event, playSound });
-      if (notifyWindows && Notification.isSupported()) {
-        const iconPath = resolveAsset('orb-256.png');
-        const notif = new Notification({
-          title: `Orb · ${event.title}`,
-          body: event.detail,
-          icon: fs.existsSync(iconPath) ? iconPath : undefined,
-          silent: !playSound,
-        });
-        notif.on('click', () => {
+    alerts = new AlertEngine(
+      db,
+      () => observatory.getSettings(),
+      (event, notifyWindows, playSound) => {
+        broadcast('orb:event:new', { event, playSound });
+        if (notifyWindows && Notification.isSupported()) {
+          const iconPath = resolveAsset('orb-256.png');
+          const notif = new Notification({
+            title: `Orb · ${event.title}`,
+            body: event.detail,
+            icon: fs.existsSync(iconPath) ? iconPath : undefined,
+            silent: !playSound,
+          });
+          notif.on('click', () => {
+            if (mainWindow) {
+              mainWindow.show();
+              mainWindow.focus();
+              if (event.hostId) mainWindow.webContents.send('orb:focus:host', event.hostId);
+            }
+          });
+          notif.show();
+        }
+      },
+    );
+
+    observatory = new ObservatoryManager(
+      native,
+      db,
+      alerts,
+      (reason) => {
+        broadcast('orb:state:sync', { reason, state: getBootstrap() });
+      },
+      (net) => {
+        broadcast('orb:scan:progress', net);
+      },
+    );
+
+    scheduler = new MonitorScheduler(native, db, alerts, observatory, (tick) => {
+      broadcast('orb:telemetry:tick', tick);
+      updateTrayFromSummary(tick.summary);
+    });
+
+    // Tell the user when the probe engine stops or comes back, once per change.
+    let engineWasOk = native.getStatus().ok;
+    if (!engineWasOk) {
+      alerts.emitEvent({
+        severity: 'critical',
+        kind: 'engine_status',
+        title: 'Native probe engine unavailable',
+        detail: native.getStatus().error || 'The Win32 probe engine is not running. Pings, ARP sweeps and traces are paused.',
+      });
+    }
+    native.onStatusChange((status) => {
+      if (status.ok === engineWasOk) return;
+      engineWasOk = status.ok;
+      alerts.emitEvent({
+        severity: status.ok ? 'recovery' : 'critical',
+        kind: 'engine_status',
+        title: status.ok ? 'Native probe engine running again' : 'Native probe engine stopped',
+        detail: status.ok ? 'Pings, ARP sweeps and traces have resumed.' : status.error || 'The Win32 probe engine stopped responding.',
+        notifyWindows: !status.ok,
+      });
+      broadcast('orb:state:sync', { reason: 'engine', state: getBootstrap() });
+    });
+
+    tracer = new TraceManager(native, (state) => {
+      broadcast('orb:trace:update', state);
+    });
+
+    registerIpcHandlers({
+      isTrustedSender: (event) => isTrustedIpcSender(event, isRendererUrl),
+      native,
+      db,
+      alerts,
+      observatory,
+      scheduler,
+      tracer,
+      getBootstrap,
+      broadcastState: (reason) => broadcast('orb:state:sync', { reason, state: getBootstrap() }),
+      windowControls: {
+        minimize: () => mainWindow?.minimize(),
+        toggleMaximize: () => {
+          if (!mainWindow) return false;
+          if (mainWindow.isMaximized()) {
+            mainWindow.unmaximize();
+            return false;
+          }
+          mainWindow.maximize();
+          return true;
+        },
+        close: () => {
+          if (observatory.getSettings().minimizeToTray && !isQuitting) {
+            mainWindow?.hide();
+          } else {
+            isQuitting = true;
+            app.quit();
+          }
+        },
+        toggleHud: () => toggleMiniHud(),
+        focusMain: (hostId?: string) => {
           if (mainWindow) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
             mainWindow.show();
             mainWindow.focus();
-            if (event.hostId) mainWindow.webContents.send('orb:focus:host', event.hostId);
+            if (hostId) mainWindow.webContents.send('orb:focus:host', hostId);
           }
-        });
-        notif.show();
-      }
-    },
-  );
-
-  observatory = new ObservatoryManager(
-    native,
-    db,
-    alerts,
-    (reason) => {
-      broadcast('orb:state:sync', { reason, state: getBootstrap() });
-    },
-    (net) => {
-      broadcast('orb:scan:progress', net);
-    },
-  );
-
-  scheduler = new MonitorScheduler(native, db, alerts, observatory, (tick) => {
-    broadcast('orb:telemetry:tick', tick);
-    updateTrayFromSummary(tick.summary);
-  });
-
-  tracer = new TraceManager(native, (state) => {
-    broadcast('orb:trace:update', state);
-  });
-
-  registerIpcHandlers({
-    native,
-    db,
-    alerts,
-    observatory,
-    scheduler,
-    tracer,
-    getBootstrap,
-    broadcastState: (reason) => broadcast('orb:state:sync', { reason, state: getBootstrap() }),
-    windowControls: {
-      minimize: () => mainWindow?.minimize(),
-      toggleMaximize: () => {
-        if (!mainWindow) return false;
-        if (mainWindow.isMaximized()) {
-          mainWindow.unmaximize();
-          return false;
-        }
-        mainWindow.maximize();
-        return true;
+        },
       },
-      close: () => {
-        if (observatory.getSettings().minimizeToTray && !isQuitting) {
-          mainWindow?.hide();
-        } else {
-          isQuitting = true;
-          app.quit();
-        }
-      },
-      toggleHud: () => toggleMiniHud(),
-      focusMain: (hostId?: string) => {
-        if (mainWindow) {
-          if (mainWindow.isMinimized()) mainWindow.restore();
-          mainWindow.show();
-          mainWindow.focus();
-          if (hostId) mainWindow.webContents.send('orb:focus:host', hostId);
-        }
-      },
-    },
+    });
+
+    try {
+      await observatory.initialize();
+    } catch (err) {
+      // Keep going: an empty observatory with a visible error beats a window that never opens.
+      alerts.emitEvent({
+        severity: 'critical',
+        kind: 'engine_status',
+        title: 'Orb started with errors',
+        detail: `Network setup failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+    scheduler.start();
+
+    // Stream live NIC throughput counter updates to renderer every 2s
+    setInterval(() => {
+      broadcast('orb:adapters:update', observatory.getAdapters());
+    }, 2000);
+
+    mainWindow = createMainWindow();
+    setupTray();
+  })
+  .catch((err) => {
+    dialog.showErrorBox('Orb could not start', err instanceof Error ? err.stack || err.message : String(err));
+    app.quit();
   });
-
-  await observatory.initialize();
-  scheduler.start();
-
-  // Stream live NIC throughput counter updates to renderer every 2s
-  setInterval(() => {
-    broadcast('orb:adapters:update', observatory.getAdapters());
-  }, 2000);
-
-  mainWindow = createMainWindow();
-  setupTray();
-});
 
 app.on('before-quit', () => {
   isQuitting = true;

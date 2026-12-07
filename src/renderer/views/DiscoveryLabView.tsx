@@ -5,22 +5,18 @@ import {
   Compass,
   Cpu,
   Globe,
+  Pencil,
   Play,
   Plus,
   Radar,
   RefreshCw,
   Shield,
   Sliders,
+  Square,
   Trash2,
   Wifi,
 } from 'lucide-react';
-import type {
-  AppSettings,
-  DiscoveryOptions,
-  DiscoveryProfileId,
-  NetworkAdapterInfo,
-  NetworkGroup,
-} from '@shared/types';
+import type { AppSettings, DiscoveryOptions, DiscoveryProfileId, NetworkAdapterInfo, NetworkGroup } from '@shared/types';
 import { formatBps, formatBytes, formatRelativeTime } from '../utils/format';
 
 const NicSparkline: React.FC<{ rx: number[]; tx: number[] }> = ({ rx, tx }) => {
@@ -121,7 +117,9 @@ interface DiscoveryLabViewProps {
   networks: NetworkGroup[];
   settings: AppSettings | null;
   tailscaleAvailable: boolean;
+  tailscaleError?: string;
   onOpenAddNetwork: () => void;
+  onEditNetwork: (network: NetworkGroup) => void;
 }
 
 export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
@@ -129,7 +127,9 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
   networks,
   settings,
   tailscaleAvailable,
+  tailscaleError,
   onOpenAddNetwork,
+  onEditNetwork,
 }) => {
   const [opts, setOpts] = useState<DiscoveryOptions>(
     settings?.discoveryDefaults || {
@@ -229,9 +229,17 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
           <div className="flex items-center gap-2">
             <Sliders className="w-4 h-4 text-cyan-400" />
             <span className="text-xs font-semibold uppercase tracking-wider">Discovery Pipeline Profile</span>
-            {tailscaleAvailable && (
+            {tailscaleAvailable && !tailscaleError && (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-mono-tabular bg-violet-500/15 text-violet-300 border border-violet-500/30">
                 Tailscale Mesh Detected
+              </span>
+            )}
+            {networks.some((n) => n.id === 'net-tailscale') && tailscaleError && (
+              <span
+                title={tailscaleError}
+                className="px-2 py-0.5 rounded-full text-[10px] font-mono-tabular bg-amber-500/15 text-amber-300 border border-amber-500/30"
+              >
+                Tailscale CLI Unavailable
               </span>
             )}
           </div>
@@ -293,7 +301,9 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
                 />
                 <div className="min-w-0">
                   <div className="text-xs font-medium">{eng.label}</div>
-                  <div className="text-[10.5px]" style={{ color: 'var(--orb-text-dim)' }}>{eng.sub}</div>
+                  <div className="text-[10.5px]" style={{ color: 'var(--orb-text-dim)' }}>
+                    {eng.sub}
+                  </div>
                 </div>
               </label>
             );
@@ -303,7 +313,9 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
         {/* Low-level Engine Tuning */}
         <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5 pt-2 border-t text-xs" style={{ borderColor: 'var(--orb-border)' }}>
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Port Preset</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Port Preset
+            </label>
             <select
               value={opts.portPreset}
               onChange={(e) => setOpts((p) => ({ ...p, portPreset: e.target.value as DiscoveryOptions['portPreset'] }))}
@@ -320,7 +332,9 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
 
           {opts.portPreset === 'custom' && (
             <div className="col-span-2">
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Custom Ports (CSV)</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Custom Ports (CSV)
+              </label>
               <input
                 value={customPortsText}
                 onChange={(e) => setCustomPortsText(e.target.value)}
@@ -331,7 +345,9 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
           )}
 
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Timeout (ms)</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Timeout (ms)
+            </label>
             <input
               type="number"
               min={200}
@@ -345,7 +361,9 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
           </div>
 
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Payload Bytes</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Payload Bytes
+            </label>
             <input
               type="number"
               min={0}
@@ -358,7 +376,9 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
           </div>
 
           <div>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Concurrency</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              Concurrency
+            </label>
             <input
               type="number"
               min={8}
@@ -396,25 +416,46 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: net.color, boxShadow: `0 0 10px ${net.color}88` }} />
+                  <span
+                    className="w-3 h-3 rounded-full shrink-0"
+                    style={{ backgroundColor: net.color, boxShadow: `0 0 10px ${net.color}88` }}
+                  />
                   <div className="min-w-0">
                     <div className="text-sm font-semibold truncate">{net.name}</div>
                     <div className="text-[11px] font-mono-tabular" style={{ color: 'var(--orb-text-muted)' }}>
-                      {net.cidr}
+                      {net.id === 'net-tailscale' ? `Tailscale API (${net.cidr})` : net.cidr}
                       {net.sourceIp ? ` · src ${net.sourceIp}` : ''}
                       {net.gatewayIp ? ` · gw ${net.gatewayIp}` : ''}
                     </div>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {net.scanStatus === 'scanning' ? (
+                    <button
+                      onClick={() => void window.orb.cancelScan(net.id)}
+                      title="Stop this sweep after the current batch. Devices found so far are kept."
+                      className="h-7 px-2.5 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 hover:border-rose-400/60 cursor-pointer"
+                      style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+                    >
+                      <Square className="w-3 h-3 text-rose-400" />
+                      Stop · {net.scanProgress}%
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => void window.orb.scanNetwork(net.id, buildScanOptions())}
+                      className="h-7 px-2.5 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 hover:border-emerald-400/60 cursor-pointer"
+                      style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+                    >
+                      <Play className="w-3 h-3 text-emerald-400" />
+                      Sweep
+                    </button>
+                  )}
                   <button
-                    onClick={() => void window.orb.scanNetwork(net.id, buildScanOptions())}
-                    disabled={net.scanStatus === 'scanning'}
-                    className="h-7 px-2.5 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 hover:border-emerald-400/60 cursor-pointer disabled:opacity-60"
-                    style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+                    onClick={() => onEditNetwork(net)}
+                    className="p-1.5 rounded-lg hover:bg-cyan-500/15 text-slate-400 hover:text-cyan-300 cursor-pointer"
+                    title={net.isSystemManaged ? 'Edit Network Label & Schedule' : 'Edit Network'}
                   >
-                    <Play className="w-3 h-3 text-emerald-400" />
-                    {net.scanStatus === 'scanning' ? `${net.scanProgress}%` : 'Sweep'}
+                    <Pencil className="w-3.5 h-3.5" />
                   </button>
                   {!net.isSystemManaged && (
                     <button
@@ -428,16 +469,31 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
                 </div>
               </div>
 
+              {net.id === 'net-tailscale' && tailscaleError && (
+                <div
+                  className="text-[11px] rounded-lg border px-2.5 py-1.5"
+                  style={{ backgroundColor: 'rgba(245, 158, 11, 0.08)', borderColor: 'rgba(245, 158, 11, 0.35)', color: '#fbbf24' }}
+                >
+                  {tailscaleError}
+                </div>
+              )}
+
               {net.scanStatus === 'scanning' && (
                 <div className="space-y-1">
                   <div className="text-[11px] text-indigo-300 font-mono-tabular">{net.scanStage || 'Scanning…'}</div>
                   <div className="h-1.5 w-full rounded-full overflow-hidden bg-slate-800">
-                    <div className="h-full rounded-full transition-all duration-300" style={{ width: `${net.scanProgress}%`, backgroundColor: net.color }} />
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{ width: `${net.scanProgress}%`, backgroundColor: net.color }}
+                    />
                   </div>
                 </div>
               )}
 
-              <div className="flex items-center justify-between text-[11px] pt-1 border-t" style={{ borderColor: 'var(--orb-border)', color: 'var(--orb-text-dim)' }}>
+              <div
+                className="flex items-center justify-between text-[11px] pt-1 border-t"
+                style={{ borderColor: 'var(--orb-border)', color: 'var(--orb-text-dim)' }}
+              >
                 <span>Last sweep: {formatRelativeTime(net.lastScanAt)}</span>
                 <div className="flex items-center gap-3">
                   <select
@@ -451,6 +507,7 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
                     <option value={5}>Auto 5m</option>
                     <option value={10}>Auto 10m</option>
                     <option value={30}>Auto 30m</option>
+                    <option value={60}>Auto 60m</option>
                   </select>
                   <label className="flex items-center gap-1.5 cursor-pointer">
                     <input
@@ -526,21 +583,34 @@ export const DiscoveryLabView: React.FC<DiscoveryLabViewProps> = ({
                   <NicSparkline rx={nic.rxHistory || []} tx={nic.txHistory || []} />
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono-tabular pt-2 border-t" style={{ borderColor: 'var(--orb-border)' }}>
+                <div
+                  className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono-tabular pt-2 border-t"
+                  style={{ borderColor: 'var(--orb-border)' }}
+                >
                   <div>
-                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>IPv4 / CIDR</div>
+                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>
+                      IPv4 / CIDR
+                    </div>
                     <div className="truncate">{nic.ipv4[0] ? `${nic.ipv4[0].address}/${nic.ipv4[0].prefixLength}` : '—'}</div>
                   </div>
                   <div>
-                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>Gateway</div>
+                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>
+                      Gateway
+                    </div>
                     <div className="truncate">{nic.gateways[0] || '—'}</div>
                   </div>
                   <div>
-                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>Link / MTU</div>
-                    <div>{nic.speedBps > 0 ? formatBps(nic.speedBps) : '—'} · {nic.mtu}</div>
+                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>
+                      Link / MTU
+                    </div>
+                    <div>
+                      {nic.speedBps > 0 ? formatBps(nic.speedBps) : '—'} · {nic.mtu}
+                    </div>
                   </div>
                   <div>
-                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>MAC</div>
+                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--orb-text-dim)' }}>
+                      MAC
+                    </div>
                     <div className="truncate">{nic.mac || 'Tunnel'}</div>
                   </div>
                 </div>

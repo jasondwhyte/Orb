@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Fast checks that need no Windows APIs: types, lint, unit tests (fake engine), the JS bundles,
+  # and UI smoke tests of the built renderer with a stubbed window.orb.
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm run lint
+      - run: pnpm run format:check
+      - run: pnpm test
+      - run: pnpm run build:main
+      - run: pnpm run build:renderer
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright test
+
+  # Full build on Windows: compiles the C# engine with csc.exe and runs the live engine tests too.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm test
+      - name: Package (unpacked)
+        run: pnpm exec electron-builder --win --dir --publish never
+      - name: Check Electron fuses
+        run: node scripts/check-fuses.mjs release/win-unpacked/Orb.exe
+      - name: Smoke-launch packaged app
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "release\win-unpacked\Orb.exe" -PassThru
+          Start-Sleep -Seconds 12
+          if ($p.HasExited) { throw "Orb exited during startup with code $($p.ExitCode)" }
+          Stop-Process -Id $p.Id -Force
+          Get-Process -Name OrbEngine -ErrorAction SilentlyContinue | Stop-Process -Force
+      # The Store build is an unsigned .appx that Microsoft signs on submission. To prove it installs and runs,
+      # build one with a throwaway publisher, sign it with a self-signed certificate trusted only on this runner,
+      # install it, and launch it through its package identity.
+      - name: Package for the Microsoft Store (test identity)
+        run: pnpm exec electron-builder --win appx --publish never "-c.appx.publisher=CN=OrbCI"
+      - name: Install and launch the Store package
+        shell: pwsh
+        run: |
+          $appx = Get-ChildItem release\*-store.appx | Select-Object -First 1
+          if (-not $appx) { throw 'No .appx was built' }
+          $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=OrbCI' -KeyUsage DigitalSignature `
+            -CertStoreLocation Cert:\CurrentUser\My -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+          $pfxPass = ConvertTo-SecureString -String 'orb-ci' -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath orb-ci.pfx -Password $pfxPass | Out-Null
+          Export-Certificate -Cert $cert -FilePath orb-ci.cer | Out-Null
+          Import-Certificate -FilePath orb-ci.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' | Sort-Object FullName -Descending | Select-Object -First 1
+          & $signtool.FullName sign /fd SHA256 /f orb-ci.pfx /p orb-ci $appx.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'signtool failed' }
+
+          Add-AppxPackage -Path $appx.FullName
+          $pkg = Get-AppxPackage -Name 'AnalogProblems.Orb'
+          if (-not $pkg) { throw 'The Store package did not install' }
+          Write-Host "Installed $($pkg.PackageFullName)"
+          Start-Process "shell:AppsFolder\$($pkg.PackageFamilyName)!Orb"
+          Start-Sleep -Seconds 15
+          $orb = Get-Process -Name Orb -ErrorAction SilentlyContinue
+          $engine = Get-Process -Name OrbEngine -ErrorAction SilentlyContinue
+          if (-not $orb) { throw 'Orb was not running 15 s after launching it from the Store package' }
+          if (-not $engine) { throw 'Orb started from the Store package, but its probe engine did not' }
+          Write-Host "Orb and OrbEngine are running from the Store package"
+          $orb | Stop-Process -Force
+          $engine | Stop-Process -Force -ErrorAction SilentlyContinue
+          Remove-AppxPackage -Package $pkg.PackageFullName
+      - name: Keep the Store package
+        uses: actions/upload-artifact@v4
+        with:
+          name: orb-store-test-package
+          path: release/*-store.appx
+          retention-days: 7

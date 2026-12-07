@@ -2,12 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import readline from 'node:readline';
-import type {
-  NativeArpEntry,
-  NativePingResult,
-  NetworkAdapterInfo,
-  PathMtuResult,
-} from '../shared/types';
+import type { NativeArpEntry, NativeNeighborEntry, NativePingResult, NetworkAdapterInfo, PathMtuResult } from '../shared/types';
 
 interface PendingCall {
   resolve: (val: unknown) => void;
@@ -30,16 +25,32 @@ export interface TraceStepRaw {
   }>;
 }
 
+const RESPAWN_MIN_INTERVAL_MS = 2000;
+
+export interface NativeEngineStatus {
+  ok: boolean;
+  error?: string;
+}
+
 export class NativeBridge {
   private proc: ChildProcessWithoutNullStreams | null = null;
   private rl: readline.Interface | null = null;
   private pending = new Map<string, PendingCall>();
   private seq = 0;
   private exePath: string;
+  private exeArgs: string[];
   private shuttingDown = false;
+  private lastSpawnAt = 0;
+  private stderrTail = '';
+  private status: NativeEngineStatus = { ok: false, error: 'Native engine has not started yet' };
+  private statusListener: ((status: NativeEngineStatus) => void) | null = null;
 
-  constructor(customExePath?: string) {
+  private respawnMinIntervalMs: number;
+
+  constructor(customExePath?: string, args: string[] = [], options: { respawnMinIntervalMs?: number } = {}) {
     this.exePath = customExePath || this.resolveExePath();
+    this.exeArgs = args;
+    this.respawnMinIntervalMs = options.respawnMinIntervalMs ?? RESPAWN_MIN_INTERVAL_MS;
   }
 
   private resolveExePath(): string {
@@ -58,21 +69,88 @@ export class NativeBridge {
     return candidates[candidates.length - 1];
   }
 
-  public start(): void {
-    if (this.proc && !this.proc.killed) return;
+  /** Called whenever the engine goes from working to failed or back. */
+  public onStatusChange(listener: (status: NativeEngineStatus) => void): void {
+    this.statusListener = listener;
+  }
+
+  public getStatus(): NativeEngineStatus {
+    return { ...this.status };
+  }
+
+  private setStatus(next: NativeEngineStatus): void {
+    if (next.ok === this.status.ok && next.error === this.status.error) return;
+    this.status = next;
+    try {
+      this.statusListener?.({ ...next });
+    } catch {
+      // a listener failure must never take the bridge down
+    }
+  }
+
+  private rejectAll(reason: string): void {
+    for (const [, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+    }
+    this.pending.clear();
+  }
+
+  private teardown(proc: ChildProcessWithoutNullStreams): void {
+    if (this.proc !== proc) return;
+    this.proc = null;
+    this.rl?.close();
+    this.rl = null;
+  }
+
+  /**
+   * Start the engine process. Never throws: if the engine is missing or cannot be spawned,
+   * the reason is recorded in getStatus() and every call() rejects with it.
+   */
+  public start(): boolean {
+    if (this.proc && !this.proc.killed) return true;
+    this.shuttingDown = false;
+
     if (!fs.existsSync(this.exePath)) {
-      throw new Error(`Native Win32 engine not found at ${this.exePath}. Run pnpm run build:native.`);
+      this.setStatus({
+        ok: false,
+        error: `Native engine not found at ${this.exePath}. Reinstall Orb, or run "pnpm run build:native" in a dev checkout. Antivirus may also have quarantined it.`,
+      });
+      return false;
     }
 
-    this.shuttingDown = false;
-    const proc = spawn(this.exePath, [], {
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    this.lastSpawnAt = Date.now();
+    this.stderrTail = '';
+    let proc: ChildProcessWithoutNullStreams;
+    try {
+      proc = spawn(this.exePath, this.exeArgs, {
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      this.setStatus({ ok: false, error: `Native engine could not start: ${err instanceof Error ? err.message : String(err)}` });
+      return false;
+    }
     this.proc = proc;
 
-    this.rl = readline.createInterface({ input: proc.stdout });
-    this.rl.on('line', (line) => {
+    // Spawn failures (ENOENT, EACCES, blocked by policy) arrive as 'error' events. Without a
+    // listener Node treats them as uncaught exceptions and the whole app dies.
+    proc.on('error', (err) => {
+      this.teardown(proc);
+      this.rejectAll(`Native engine failed: ${err.message}`);
+      this.setStatus({ ok: false, error: `Native engine could not start: ${err.message}` });
+    });
+    // Writing to a pipe whose reader has died raises EPIPE asynchronously on stdin.
+    proc.stdin.on('error', () => {
+      // the 'exit' handler reports the failure and rejects pending calls
+    });
+    proc.stderr.on('data', (chunk: Buffer) => {
+      this.stderrTail = (this.stderrTail + chunk.toString('utf8')).slice(-2000);
+    });
+
+    const rl = readline.createInterface({ input: proc.stdout });
+    this.rl = rl;
+    rl.on('line', (line) => {
       const trimmed = line.trim();
       if (!trimmed) return;
       try {
@@ -81,6 +159,7 @@ export class NativeBridge {
         if (!entry) return;
         this.pending.delete(msg.id);
         clearTimeout(entry.timer);
+        this.setStatus({ ok: true });
         if (msg.ok) {
           entry.resolve(msg.result);
         } else {
@@ -91,43 +170,44 @@ export class NativeBridge {
       }
     });
 
-    proc.on('exit', () => {
-      for (const [, p] of this.pending) {
-        clearTimeout(p.timer);
-        p.reject(new Error('Native engine exited unexpectedly'));
-      }
-      this.pending.clear();
-      this.proc = null;
-      this.rl?.close();
-      this.rl = null;
+    proc.on('exit', (code, signal) => {
+      this.teardown(proc);
+      if (this.shuttingDown) return;
+      const detail = this.stderrTail.trim().split(/\r?\n/).slice(-1)[0];
+      const reason = `Native engine exited unexpectedly (${signal || `code ${code}`})${detail ? `: ${detail.slice(0, 200)}` : ''}`;
+      this.rejectAll(reason);
+      this.setStatus({ ok: false, error: `${reason}. Orb will restart it automatically.` });
     });
+
+    this.setStatus({ ok: true });
+    return true;
   }
 
   public stop(): void {
     this.shuttingDown = true;
-    for (const [, p] of this.pending) {
-      clearTimeout(p.timer);
-      p.reject(new Error('Native engine stopped'));
-    }
-    this.pending.clear();
-    if (this.proc) {
+    this.rejectAll('Native engine stopped');
+    const proc = this.proc;
+    if (proc) {
       try {
-        this.proc.stdin.end();
-        this.proc.kill();
+        proc.stdin.end();
+        proc.kill();
       } catch {
         // ignore
       }
-      this.proc = null;
+      this.teardown(proc);
     }
-    this.rl?.close();
-    this.rl = null;
   }
 
   public async call<T>(cmd: string, params: Record<string, unknown> = {}, timeoutMs = 25000): Promise<T> {
     if (this.shuttingDown) throw new Error('NativeBridge is shutting down');
     if (!this.proc || this.proc.killed) {
-      this.start();
+      // Restart after a crash, but never faster than every couple of seconds so a broken
+      // engine cannot turn into a respawn loop.
+      if (Date.now() - this.lastSpawnAt < this.respawnMinIntervalMs || !this.start()) {
+        throw new Error(this.status.error || 'Native engine is not running');
+      }
     }
+    const proc = this.proc!;
 
     const id = String(++this.seq);
     return new Promise<T>((resolve, reject) => {
@@ -144,7 +224,7 @@ export class NativeBridge {
 
       const payload = JSON.stringify({ id, cmd, params }) + '\n';
       try {
-        this.proc!.stdin.write(payload);
+        proc.stdin.write(payload);
       } catch (err) {
         this.pending.delete(id);
         clearTimeout(timer);
@@ -163,6 +243,11 @@ export class NativeBridge {
 
   public getArpTable(): Promise<NativeArpEntry[]> {
     return this.call('arpTable', {}, 8000);
+  }
+
+  /** Windows neighbour cache (GetIpNetTable2). family 6 by default; 4, or 0 for both. */
+  public neighbors(params: { family?: 0 | 4 | 6 } = {}): Promise<NativeNeighborEntry[]> {
+    return this.call('neighbors', params, 8000);
   }
 
   public ping(params: {

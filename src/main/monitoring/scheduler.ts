@@ -55,7 +55,8 @@ export class MonitorScheduler {
     this.flushTimer = setInterval(() => this.emitUiFlush(false), 350);
     // Prune old time-series samples hourly
     this.pruneTimer = setInterval(() => {
-      this.db.pruneHistory(this.observatory.getSettings().historyRetentionHours);
+      const settings = this.observatory.getSettings();
+      this.db.pruneHistory(settings.historyRetentionHours, settings.rollupRetentionDays);
     }, 3600 * 1000);
   }
 
@@ -126,13 +127,21 @@ export class MonitorScheduler {
     if (this.paused) return;
     const now = Date.now();
     const hosts = this.observatory.getHosts();
-    const enabledNetIds = new Set(this.observatory.getNetworks().filter((n) => n.enabled).map((n) => n.id));
+    const networks = this.observatory.getNetworks();
+    const enabledNetIds = new Set(networks.filter((n) => n.enabled).map((n) => n.id));
+    const unreachableNetIds = new Set(networks.filter((n) => !this.observatory.isNetworkReachable(n)).map((n) => n.id));
 
     const dueIcmp: HostRecord[] = [];
     const dueOther: HostRecord[] = [];
 
     for (const h of hosts) {
-      if (!h.monitoringEnabled || !enabledNetIds.has(h.networkId)) continue;
+      if (!h.monitoringEnabled || h.stale || !enabledNetIds.has(h.networkId)) continue;
+      if (unreachableNetIds.has(h.networkId)) {
+        // The adapter for this network is down (laptop left the Wi-Fi, VPN disconnected).
+        // Probing would only produce a burst of false "offline" alerts, so park the host.
+        this.parkHost(h);
+        continue;
+      }
       if (this.inFlight.has(h.id)) continue;
 
       const due = this.nextRunAt.get(h.id) ?? 0;
@@ -175,7 +184,9 @@ export class MonitorScheduler {
       });
 
       const byId = new Map(results.map((r) => [r.id || r.target, r]));
-      for (const h of hosts) {
+      for (const spec of specs) {
+        const h = this.stillMonitored(spec.id, spec.target);
+        if (!h) continue;
         const res = byId.get(h.id);
         const sample: ProbeSample = {
           t: Date.now(),
@@ -194,6 +205,7 @@ export class MonitorScheduler {
   }
 
   private async runNonIcmpProbe(host: HostRecord): Promise<void> {
+    const probedIp = host.ip;
     try {
       const p = host.probe;
       let sample: ProbeSample;
@@ -231,12 +243,27 @@ export class MonitorScheduler {
         };
       }
 
-      this.recordSample(host, sample, null);
+      const current = this.stillMonitored(host.id, probedIp);
+      if (current) this.recordSample(current, sample, null);
     } catch {
       // ignore
     } finally {
       this.inFlight.delete(host.id);
     }
+  }
+
+  /**
+   * The host a finished probe should be recorded against, or undefined when the result no longer counts:
+   * while the probe ran, the host may have been deleted, moved to a new IP, gone stale, had monitoring
+   * turned off, or lost its network (adapter down, network disabled). A late failure from a network that
+   * just dropped would otherwise replace the parked "unknown" status and raise a false outage alert.
+   */
+  private stillMonitored(hostId: string, probedIp: string): HostRecord | undefined {
+    const host = this.observatory.getHost(hostId);
+    if (!host || host.ip !== probedIp || host.stale || !host.monitoringEnabled) return undefined;
+    const net = this.observatory.getNetworks().find((n) => n.id === host.networkId);
+    if (!net || !net.enabled || !this.observatory.isNetworkReachable(net)) return undefined;
+    return host;
   }
 
   private recordSample(host: HostRecord, sample: ProbeSample, responderTtl: number | null): void {
@@ -298,7 +325,7 @@ export class MonitorScheduler {
     } else if (
       !sample.ok ||
       host.stats.lossPct >= settings.degradedLossPct ||
-      (sample.rttMs !== null && sample.rttMs >= settings.degradedRttMs)
+      (sample.rttMs !== null && sample.rttMs >= (host.latencyThresholdMs ?? settings.degradedRttMs))
     ) {
       host.status = 'degraded';
     } else {
@@ -315,6 +342,17 @@ export class MonitorScheduler {
       stats: { ...host.stats },
       latestSample: sample,
     });
+  }
+
+  private parkHost(host: HostRecord): void {
+    if (host.status === 'unknown' && host.stats.consecutiveFailures === 0) return;
+    host.status = 'unknown';
+    host.stats.consecutiveFailures = 0;
+    host.stats.consecutiveSuccesses = 0;
+    host.stats.lastRttMs = null;
+    this.nextRunAt.set(host.id, 0);
+    this.dirtyHosts.add(host.id);
+    this.pendingUiUpdates.set(host.id, { id: host.id, status: host.status, stats: { ...host.stats } });
   }
 
   private emitUiFlush(force: boolean): void {

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { friendlyIpcError } from '@shared/validation';
 import { X } from 'lucide-react';
 import type { NetworkAdapterInfo, NetworkGroup, ProbeMode } from '@shared/types';
 
@@ -28,6 +29,8 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
   const [sourceIp, setSourceIp] = useState('');
   const [tagsText, setTagsText] = useState('');
   const [pinned, setPinned] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   if (!open) return null;
 
@@ -41,35 +44,43 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
     if (!cleanTarget) return;
 
     const targetNetId = networks.some((n) => n.id === networkId) ? networkId : networks[0]?.id || 'net-wan';
-    await window.orb.addHost({
-      networkId: targetNetId,
-      ip: cleanTarget,
-      alias: alias.trim() || undefined,
-      tags: tagsText
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-      pinned,
-      trusted: true,
-      probe: {
-        mode,
-        intervalMs,
-        timeoutMs,
-        payloadSize,
-        ttl,
-        dontFragment,
-        sourceIp: sourceIp || undefined,
-        tcpPort: mode === 'tcp' ? tcpPort : undefined,
-        httpUrl: mode === 'http' ? httpUrl.trim() || `https://${cleanTarget}` : undefined,
-        httpExpectedStatus: mode === 'http' ? httpExpectedStatus : undefined,
-        dnsQueryDomain: mode === 'dns' ? dnsQueryDomain.trim() || 'cloudflare.com' : undefined,
-        dnsRecordType: mode === 'dns' ? dnsRecordType : undefined,
-      },
-    });
-    setIp('');
-    setAlias('');
-    setHttpUrl('');
-    onClose();
+    setError(null);
+    setSubmitting(true);
+    try {
+      await window.orb.addHost({
+        networkId: targetNetId,
+        ip: cleanTarget,
+        alias: alias.trim() || undefined,
+        tags: tagsText
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        pinned,
+        trusted: true,
+        probe: {
+          mode,
+          intervalMs,
+          timeoutMs,
+          payloadSize,
+          ttl,
+          dontFragment,
+          sourceIp: sourceIp || undefined,
+          tcpPort: mode === 'tcp' ? tcpPort : undefined,
+          httpUrl: mode === 'http' ? httpUrl.trim() || `https://${cleanTarget}` : undefined,
+          httpExpectedStatus: mode === 'http' ? httpExpectedStatus : undefined,
+          dnsQueryDomain: mode === 'dns' ? dnsQueryDomain.trim() || 'cloudflare.com' : undefined,
+          dnsRecordType: mode === 'dns' ? dnsRecordType : undefined,
+        },
+      });
+      setIp('');
+      setAlias('');
+      setHttpUrl('');
+      onClose();
+    } catch (err) {
+      setError(friendlyIpcError(err));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -93,7 +104,10 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
         </div>
 
         {/* Probe Mode Selector */}
-        <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl border" style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}>
+        <div
+          className="grid grid-cols-4 gap-1.5 p-1 rounded-xl border"
+          style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+        >
           {(['icmp', 'tcp', 'http', 'dns'] as ProbeMode[]).map((m) => (
             <button
               key={m}
@@ -119,7 +133,7 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
               required
               value={ip}
               onChange={(e) => setIp(e.target.value)}
-              placeholder={mode === 'http' ? 'api.example.com' : '192.168.50.1 or 1.1.1.1'}
+              placeholder={mode === 'http' ? 'api.example.com' : '192.168.50.1, 1.1.1.1 or 2606:4700:4700::1111'}
               className="w-full h-9 px-3 rounded-lg border text-xs font-mono-tabular outline-none focus:border-cyan-400"
               style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
             />
@@ -178,9 +192,14 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
 
         {/* Mode-specific deep parameters */}
         {mode === 'icmp' && (
-          <div className="grid grid-cols-3 gap-2.5 p-3 rounded-xl border" style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}>
+          <div
+            className="grid grid-cols-3 gap-2.5 p-3 rounded-xl border"
+            style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+          >
             <div>
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Payload Bytes</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Payload Bytes
+              </label>
               <input
                 type="number"
                 min={0}
@@ -192,7 +211,9 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
               />
             </div>
             <div>
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>TTL (1-255)</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                TTL (1-255)
+              </label>
               <input
                 type="number"
                 min={1}
@@ -204,7 +225,12 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
               />
             </div>
             <label className="flex items-center gap-2 text-xs self-end pb-1.5 cursor-pointer">
-              <input type="checkbox" checked={dontFragment} onChange={(e) => setDontFragment(e.target.checked)} className="accent-emerald-400" />
+              <input
+                type="checkbox"
+                checked={dontFragment}
+                onChange={(e) => setDontFragment(e.target.checked)}
+                className="accent-emerald-400"
+              />
               <span>Don&apos;t Frag (DF)</span>
             </label>
           </div>
@@ -212,7 +238,9 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
 
         {mode === 'tcp' && (
           <div className="p-3 rounded-xl border" style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}>
-            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>TCP Port</label>
+            <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+              TCP Port
+            </label>
             <input
               type="number"
               min={1}
@@ -226,9 +254,14 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
         )}
 
         {mode === 'http' && (
-          <div className="grid grid-cols-3 gap-2.5 p-3 rounded-xl border" style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}>
+          <div
+            className="grid grid-cols-3 gap-2.5 p-3 rounded-xl border"
+            style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+          >
             <div className="col-span-2">
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Endpoint URL</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Endpoint URL
+              </label>
               <input
                 value={httpUrl}
                 onChange={(e) => setHttpUrl(e.target.value)}
@@ -238,7 +271,9 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
               />
             </div>
             <div>
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Expected HTTP</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Expected HTTP
+              </label>
               <input
                 type="number"
                 value={httpExpectedStatus}
@@ -251,9 +286,14 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
         )}
 
         {mode === 'dns' && (
-          <div className="grid grid-cols-3 gap-2.5 p-3 rounded-xl border" style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}>
+          <div
+            className="grid grid-cols-3 gap-2.5 p-3 rounded-xl border"
+            style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+          >
             <div className="col-span-2">
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Query Domain</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Query Domain
+              </label>
               <input
                 value={dnsQueryDomain}
                 onChange={(e) => setDnsQueryDomain(e.target.value)}
@@ -262,7 +302,9 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
               />
             </div>
             <div>
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Record</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Record
+              </label>
               <select
                 value={dnsRecordType}
                 onChange={(e) => setDnsRecordType(e.target.value as 'A' | 'AAAA' | 'TXT' | 'MX')}
@@ -280,7 +322,9 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
 
         <div className="grid grid-cols-3 gap-3">
           <div>
-            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--orb-text-muted)' }}>Interval (ms)</label>
+            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--orb-text-muted)' }}>
+              Interval (ms)
+            </label>
             <input
               type="number"
               min={250}
@@ -293,7 +337,9 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
             />
           </div>
           <div>
-            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--orb-text-muted)' }}>Timeout (ms)</label>
+            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--orb-text-muted)' }}>
+              Timeout (ms)
+            </label>
             <input
               type="number"
               min={200}
@@ -306,7 +352,9 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
             />
           </div>
           <div>
-            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--orb-text-muted)' }}>Tags (csv)</label>
+            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--orb-text-muted)' }}>
+              Tags (csv)
+            </label>
             <input
               value={tagsText}
               onChange={(e) => setTagsText(e.target.value)}
@@ -316,6 +364,16 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
             />
           </div>
         </div>
+
+        {error && (
+          <p
+            role="alert"
+            className="text-[11px] rounded-lg border px-3 py-2"
+            style={{ color: '#fb7185', borderColor: 'rgba(244,63,94,0.4)' }}
+          >
+            {error}
+          </p>
+        )}
 
         <div className="flex items-center justify-between pt-2 border-t" style={{ borderColor: 'var(--orb-border)' }}>
           <label className="flex items-center gap-2 text-xs cursor-pointer">
@@ -333,9 +391,10 @@ export const AddHostModal: React.FC<AddHostModalProps> = ({ open, onClose, netwo
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer"
+              disabled={submitting}
+              className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer disabled:opacity-50"
             >
-              Start Monitoring
+              {submitting ? 'Adding…' : 'Start Monitoring'}
             </button>
           </div>
         </div>

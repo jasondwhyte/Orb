@@ -51,8 +51,54 @@ pnpm dev
 ```powershell
 pnpm run typecheck
 pnpm run build
-pnpm test
+pnpm test          # unit tests; run anywhere (uses a fake engine)
+pnpm test:native   # also compiles OrbEngine.exe and runs the live Win32 engine tests (Windows only)
 ```
+
+CI (`.github/workflows/ci.yml`) runs the type check, unit tests and JS builds on Linux, and the full build plus live engine tests on `windows-latest`.
+
+### Scanning behaviour
+
+Orb only sends active traffic (ICMP/ARP sweeps, port scans) when you ask it to:
+
+- Networks found on your adapters start with **periodic sweeps off**. Turn them on per network in **Discovery Lab → Auto-Rescan**.
+- **Discovery on startup** is off by default (**Engine Options**). At launch Orb only reads the Windows ARP cache.
+- The default sweep profile does not port-scan; use **Deep Audit** or a custom profile for that.
+- A sweep covers at most 4,096 addresses (a /20). Larger ranges are cut, and an event says which part was covered. Adapter subnets larger than /22 are swept as the /24 around this PC; ranges you add yourself are swept as typed.
+- Sweeps run in batches of 256 addresses with a live count of devices found. **Stop** (Discovery Lab, or the sweep button in the sidebar) ends the sweep after the current batch and keeps what it found. A stopped first sweep still counts as the silent baseline.
+- The first sweep of a network is its baseline; "new device" alerts start from the next sweep.
+- Networks that appear while Orb is running (Wi-Fi, VPN, dock) are picked up automatically. Hosts on a network whose adapter is down are paused instead of being reported offline.
+
+Upgrading from 0.1.0 turns off the old defaults (10-minute sweeps on adapter networks, discovery at startup) once; intervals you changed yourself are kept.
+
+### Alerts
+
+- Each alert fires once when a problem starts and once when it clears.
+- **Quiet hours** (Engine Options) hold back Windows toasts and sounds in a nightly window. Alerts still appear in Events, and webhooks still fire. Tick **Still notify for critical alerts** to let outages through.
+- The bell in a device's inspector snoozes its alerts for 1 hour to 7 days, or mutes them until you turn them back on. If the device is still down when the snooze ends, you get the alert then.
+- **Slow above (ms)** in a device's probe settings replaces the global "degraded" latency and the latency alert threshold for that device, e.g. 250 ms for a server overseas.
+
+### History
+
+- Every probe result is kept for 24 hours by default (**Engine Options → Every probe**). The 1H, 6H and 24H charts use these.
+- Orb also keeps an hourly summary per device (probes sent and answered, average/min/max latency) for 90 days by default (**Hourly summaries**). The 7D and 30D charts and the uptime figure use these.
+- Upgrading builds the summaries from the probe results already stored.
+
+### IPv6
+
+- Monitors, ad-hoc pings and traceroutes accept IPv6 addresses (and names that only have IPv6 addresses). Windows picks the IPv6 source address; the source-adapter option applies to IPv4 only.
+- Orb reads the Windows IPv6 neighbour cache every minute and after each sweep, and lists each device's IPv6 addresses (global first) under **Fingerprint & Identity**. This is passive: matching is by MAC, and a MAC shared by several devices is skipped.
+- Sweeps and Path MTU discovery are IPv4-only. An IPv6 subnet is too large to sweep.
+
+### Security model
+
+The UI runs in a sandboxed renderer and only talks to the main process through the `window.orb` bridge.
+
+- The main process answers IPC only from Orb's own top-level window, and validates every argument (targets, ports, URLs, sizes) before it reaches the probe engine.
+- Windows can't navigate away from Orb, open new windows, or embed webviews. Web links open in your default browser.
+- The packaged CSP allows no inline or remote scripts. Only the dev server relaxes it, for hot reload.
+- Browser permissions are denied except clipboard write (used by "copy" buttons).
+- The packaged `Orb.exe` has Electron fuses set: no `ELECTRON_RUN_AS_NODE`, no `NODE_OPTIONS`, no `--inspect`, app code only from `app.asar`, cookie encryption on. CI checks the fuses and smoke-launches the packaged app.
 
 ### Package & Install on Windows
 
@@ -62,6 +108,10 @@ pnpm run install:local
 ```
 
 This builds `release\Orb Setup 0.1.0.exe` and installs **Orb** per-user into `%LOCALAPPDATA%\Programs\Orb\` with Start Menu & Desktop shortcuts and Windows Installed Apps uninstaller registration.
+
+### Microsoft Store
+
+Orb can ship through the Microsoft Store, which signs the package for free and keeps Store installs updated. `pnpm run package:store` builds the `.appx` on Windows, and the **Store package** workflow builds the real upload once the Partner Center identity is saved as repository variables. [docs/STORE.md](docs/STORE.md) walks through the setup and each release.
 
 ---
 

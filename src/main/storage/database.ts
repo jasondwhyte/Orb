@@ -4,11 +4,14 @@ import type {
   AlertRule,
   AppSettings,
   HostRecord,
+  HourlyRollup,
   NetworkGroup,
   NetworkSnapshot,
   OrbEvent,
   ProbeSample,
 } from '../../shared/types';
+
+export const HOUR_MS = 3_600_000;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'obsidian',
@@ -21,13 +24,16 @@ export const DEFAULT_SETTINGS: AppSettings = {
   degradedLossPct: 10,
   offlineAfterFailures: 3,
   historyRetentionHours: 24,
+  rollupRetentionDays: 90,
+  quietHours: { enabled: false, start: '22:00', end: '07:00', allowCritical: false },
   minimizeToTray: true,
   windowsNotifications: true,
   soundEnabled: false,
   soundVolume: 0.35,
   webhookUrl: '',
   webhookFormat: 'generic',
-  autoDiscoverOnStartup: true,
+  // Active sweeps send traffic to every address on the subnet; only do that when asked.
+  autoDiscoverOnStartup: false,
   discoveryDefaults: {
     profile: 'standard',
     useIcmp: true,
@@ -37,7 +43,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     useNetbios: true,
     useReverseDns: true,
     useTailscale: true,
-    usePortScan: true,
+    // Port scanning is opt-in (Discovery Lab "Deep Audit" or a custom profile).
+    usePortScan: false,
     portPreset: 'top12',
     customPorts: [22, 80, 443, 3389, 8080],
     icmpTimeoutMs: 750,
@@ -144,6 +151,8 @@ export class OrbDatabase {
   private dbPath: string;
   private db: SqliteDbLike | null = null;
   private useSqlite = false;
+  /** When each host was deleted. Samples already queued for it when it went must not bring its history back. */
+  private deletedAt = new Map<string, number>();
   private jsonFallbackPath: string;
 
   constructor(dataDir: string) {
@@ -193,6 +202,18 @@ export class OrbDatabase {
         );
         CREATE INDEX IF NOT EXISTS idx_samples_host_t ON probe_samples(host_id, t);
 
+        CREATE TABLE IF NOT EXISTS probe_hourly (
+          host_id TEXT NOT NULL,
+          hour INTEGER NOT NULL,
+          sent INTEGER NOT NULL,
+          ok INTEGER NOT NULL,
+          rtt_sum REAL NOT NULL,
+          rtt_count INTEGER NOT NULL,
+          rtt_min REAL,
+          rtt_max REAL,
+          PRIMARY KEY (host_id, hour)
+        );
+
         CREATE TABLE IF NOT EXISTS events (
           id TEXT PRIMARY KEY,
           timestamp INTEGER NOT NULL,
@@ -216,6 +237,74 @@ export class OrbDatabase {
       this.useSqlite = false;
       this.db = null;
     }
+    this.migrate();
+  }
+
+  private getSchemaVersion(): number {
+    if (this.useSqlite && this.db) {
+      const row = this.db.prepare('SELECT value FROM kv WHERE key = ?').get('schemaVersion');
+      return row ? Number(row.value) || 1 : 1;
+    }
+    return Number((this.readFallback() as { schemaVersion?: number }).schemaVersion) || 1;
+  }
+
+  private setSchemaVersion(v: number): void {
+    if (this.useSqlite && this.db) {
+      this.db
+        .prepare('INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+        .run('schemaVersion', String(v));
+      return;
+    }
+    const fb = this.readFallback() as Record<string, unknown>;
+    fb.schemaVersion = v;
+    this.writeFallback(fb);
+  }
+
+  /**
+   * v1 -> v2: v0.1.0 swept every local subnet at launch and every 10 minutes by default.
+   * Those were defaults, not choices, so turn them off; anything the user set differently is kept.
+   */
+  private migrate(): void {
+    const from = this.getSchemaVersion();
+    if (from < 2) this.migrateToV2();
+    if (from < 3) this.migrateToV3();
+  }
+
+  /** v2 -> v3: hourly summaries. Seed them from the raw samples already on disk. */
+  private migrateToV3(): void {
+    if (this.useSqlite && this.db) {
+      this.db.exec(`
+        INSERT OR REPLACE INTO probe_hourly(host_id, hour, sent, ok, rtt_sum, rtt_count, rtt_min, rtt_max)
+        SELECT host_id,
+               (t / ${HOUR_MS}) * ${HOUR_MS},
+               COUNT(*),
+               SUM(ok),
+               COALESCE(SUM(CASE WHEN ok = 1 AND rtt_ms IS NOT NULL THEN rtt_ms END), 0),
+               SUM(CASE WHEN ok = 1 AND rtt_ms IS NOT NULL THEN 1 ELSE 0 END),
+               MIN(CASE WHEN ok = 1 THEN rtt_ms END),
+               MAX(CASE WHEN ok = 1 THEN rtt_ms END)
+        FROM probe_samples
+        GROUP BY host_id, t / ${HOUR_MS};
+      `);
+    }
+    this.setSchemaVersion(3);
+  }
+
+  private migrateToV2(): void {
+    for (const net of this.loadNetworks()) {
+      if (net.isSystemManaged && net.kind === 'local' && net.autoScanMinutes === 10) {
+        this.saveNetwork({ ...net, autoScanMinutes: 0 });
+      }
+    }
+    const hasSavedSettings =
+      this.useSqlite && this.db
+        ? Boolean(this.db.prepare('SELECT value FROM kv WHERE key = ?').get('settings'))
+        : Boolean(this.readFallback().settings);
+    if (hasSavedSettings) {
+      const settings = this.loadSettings();
+      if (settings.autoDiscoverOnStartup) this.saveSettings({ ...settings, autoDiscoverOnStartup: false });
+    }
+    this.setSchemaVersion(2);
   }
 
   public getStorageStats(): { engine: 'sqlite' | 'json'; dbPath: string; sizeBytes: number; sampleCount: number } {
@@ -252,6 +341,7 @@ export class OrbDatabase {
               ...DEFAULT_SETTINGS.discoveryDefaults,
               ...(parsed.discoveryDefaults || {}),
             },
+            quietHours: { ...DEFAULT_SETTINGS.quietHours, ...(parsed.quietHours || {}) },
           };
         } catch {
           // fallback
@@ -269,6 +359,7 @@ export class OrbDatabase {
             ...DEFAULT_SETTINGS.discoveryDefaults,
             ...(fb.settings.discoveryDefaults || {}),
           },
+          quietHours: { ...DEFAULT_SETTINGS.quietHours, ...(fb.settings.quietHours || {}) },
         }
       : structuredClone(DEFAULT_SETTINGS);
   }
@@ -317,6 +408,12 @@ export class OrbDatabase {
 
   public deleteNetwork(id: string): void {
     if (this.useSqlite && this.db) {
+      const now = Date.now();
+      for (const row of this.db.prepare('SELECT id FROM hosts WHERE network_id = ?').all(id) as Array<{ id: string }>) {
+        this.deletedAt.set(row.id, now);
+      }
+      this.db.prepare('DELETE FROM probe_samples WHERE host_id IN (SELECT id FROM hosts WHERE network_id = ?)').run(id);
+      this.db.prepare('DELETE FROM probe_hourly WHERE host_id IN (SELECT id FROM hosts WHERE network_id = ?)').run(id);
       this.db.prepare('DELETE FROM networks WHERE id = ?').run(id);
       this.db.prepare('DELETE FROM hosts WHERE network_id = ?').run(id);
       return;
@@ -363,9 +460,11 @@ export class OrbDatabase {
   }
 
   public deleteHost(id: string): void {
+    this.deletedAt.set(id, Date.now());
     if (this.useSqlite && this.db) {
       this.db.prepare('DELETE FROM hosts WHERE id = ?').run(id);
       this.db.prepare('DELETE FROM probe_samples WHERE host_id = ?').run(id);
+      this.db.prepare('DELETE FROM probe_hourly WHERE host_id = ?').run(id);
       return;
     }
     const fb = this.readFallback();
@@ -374,11 +473,34 @@ export class OrbDatabase {
   }
 
   public appendSamples(batch: Array<{ hostId: string; sample: ProbeSample }>): void {
+    if (this.deletedAt.size > 0) {
+      // Drop samples taken before their host was deleted. A host re-created later under the same id
+      // (rediscovered at the same address) keeps the samples it takes from then on.
+      batch = batch.filter((item) => {
+        const gone = this.deletedAt.get(item.hostId);
+        return gone === undefined || item.sample.t > gone;
+      });
+    }
     if (!this.useSqlite || !this.db || batch.length === 0) return;
     try {
       const stmt = this.db.prepare(
         'INSERT INTO probe_samples(host_id, t, ok, rtt_ms, status, mode, http_status) VALUES(?, ?, ?, ?, ?, ?, ?)',
       );
+      const rollup = this.db.prepare(
+        `INSERT INTO probe_hourly(host_id, hour, sent, ok, rtt_sum, rtt_count, rtt_min, rtt_max) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(host_id, hour) DO UPDATE SET
+           sent = sent + excluded.sent,
+           ok = ok + excluded.ok,
+           rtt_sum = rtt_sum + excluded.rtt_sum,
+           rtt_count = rtt_count + excluded.rtt_count,
+           rtt_min = MIN(COALESCE(rtt_min, excluded.rtt_min), COALESCE(excluded.rtt_min, rtt_min)),
+           rtt_max = MAX(COALESCE(rtt_max, excluded.rtt_max), COALESCE(excluded.rtt_max, rtt_max))`,
+      );
+      // One rollup write per host-hour per batch, not per sample.
+      const buckets = new Map<
+        string,
+        { hostId: string; hour: number; sent: number; ok: number; sum: number; count: number; min: number | null; max: number | null }
+      >();
       this.db.exec('BEGIN TRANSACTION');
       for (const item of batch) {
         stmt.run(
@@ -390,6 +512,27 @@ export class OrbDatabase {
           item.sample.mode,
           item.sample.httpStatus ?? null,
         );
+        const hour = Math.floor(item.sample.t / HOUR_MS) * HOUR_MS;
+        const key = `${item.hostId}\u0000${hour}`;
+        let b = buckets.get(key);
+        if (!b) {
+          b = { hostId: item.hostId, hour, sent: 0, ok: 0, sum: 0, count: 0, min: null, max: null };
+          buckets.set(key, b);
+        }
+        b.sent++;
+        if (item.sample.ok) {
+          b.ok++;
+          const rtt = item.sample.rttMs;
+          if (rtt !== null && Number.isFinite(rtt)) {
+            b.sum += rtt;
+            b.count++;
+            b.min = b.min === null ? rtt : Math.min(b.min, rtt);
+            b.max = b.max === null ? rtt : Math.max(b.max, rtt);
+          }
+        }
+      }
+      for (const b of buckets.values()) {
+        rollup.run(b.hostId, b.hour, b.sent, b.ok, b.sum, b.count, b.min, b.max);
       }
       this.db.exec('COMMIT');
     } catch {
@@ -436,10 +579,35 @@ export class OrbDatabase {
     return out;
   }
 
-  public pruneHistory(retentionHours: number): number {
+  public getHostRollups(hostId: string, sinceMs: number): HourlyRollup[] {
+    if (!this.useSqlite || !this.db) return [];
+    const rows = this.db
+      .prepare(
+        'SELECT hour, sent, ok, rtt_sum, rtt_count, rtt_min, rtt_max FROM probe_hourly WHERE host_id = ? AND hour >= ? ORDER BY hour ASC',
+      )
+      .all(hostId, Math.floor(sinceMs / HOUR_MS) * HOUR_MS);
+    const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+    return rows.map((r) => {
+      const count = Number(r.rtt_count);
+      return {
+        t: Number(r.hour),
+        sent: Number(r.sent),
+        ok: Number(r.ok),
+        avgRttMs: count > 0 ? Math.round((Number(r.rtt_sum) / count) * 100) / 100 : null,
+        minRttMs: num(r.rtt_min),
+        maxRttMs: num(r.rtt_max),
+      };
+    });
+  }
+
+  /** Raw samples older than retentionHours are deleted; hourly summaries are kept for rollupRetentionDays. */
+  public pruneHistory(retentionHours: number, rollupRetentionDays?: number): number {
     if (!this.useSqlite || !this.db) return 0;
-    const cutoff = Date.now() - Math.max(1, retentionHours) * 3600 * 1000;
+    const cutoff = Date.now() - Math.max(1, retentionHours) * HOUR_MS;
     const res = this.db.prepare('DELETE FROM probe_samples WHERE t < ?').run(cutoff) as { changes?: number };
+    if (rollupRetentionDays !== undefined) {
+      this.db.prepare('DELETE FROM probe_hourly WHERE hour < ?').run(Date.now() - Math.max(1, rollupRetentionDays) * 24 * HOUR_MS);
+    }
     return Number(res?.changes || 0);
   }
 

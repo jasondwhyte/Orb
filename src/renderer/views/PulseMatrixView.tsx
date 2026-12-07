@@ -1,20 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Activity,
-  ArrowUpDown,
-  Download,
-  Pin,
-  Radar,
-  Route,
-  Search,
-  ShieldAlert,
-  ShieldCheck,
-  X,
-  Zap,
-} from 'lucide-react';
+import { Activity, ArrowUpDown, Download, Pin, Radar, Route, Search, ShieldAlert, ShieldCheck, X, Zap } from 'lucide-react';
 import type { HostRecord, NetworkGroup, ProbeSample } from '@shared/types';
 import { compareIpAddresses, formatRttShort, statusColor } from '../utils/format';
 import { DeviceIcon } from '../components/DeviceIcon';
+import { runDeepScan } from '../components/inspector/deepScan';
 
 const SCOPE_COLORS = ['#22d3a7', '#38bdf8', '#a78bfa', '#f59e0b', '#fb7185', '#34d399'];
 
@@ -117,7 +106,7 @@ export const PulseMatrixView: React.FC<PulseMatrixViewProps> = ({
       if (selectedNetworkId && h.networkId !== selectedNetworkId) return false;
       if (statusFilter !== 'all' && h.status !== statusFilter) return false;
       if (q) {
-        const hay = [h.ip, h.alias, h.hostname, h.mac, h.vendor, h.probe.mode, ...h.tags]
+        const hay = [h.ip, ...(h.ipv6Addresses ?? []), h.alias, h.hostname, h.mac, h.vendor, h.probe.mode, ...h.tags]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
@@ -243,10 +232,7 @@ export const PulseMatrixView: React.FC<PulseMatrixViewProps> = ({
   return (
     <div className="h-full flex flex-col overflow-hidden p-4 gap-3.5">
       {/* Multi-Host Correlated Oscilloscope Panel */}
-      <div
-        className="shrink-0 rounded-2xl border p-3.5"
-        style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
-      >
+      <div className="shrink-0 rounded-2xl border p-3.5" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
           <div className="flex items-center gap-2">
             <Activity className="w-4 h-4 text-emerald-400" />
@@ -271,10 +257,7 @@ export const PulseMatrixView: React.FC<PulseMatrixViewProps> = ({
             const col = SCOPE_COLORS[i % SCOPE_COLORS.length];
             const slice = h.recentSamples.slice(-70);
             const offset = 70 - slice.length;
-            const scrubbed =
-              hoverIdx !== null && hoverIdx >= offset && hoverIdx - offset < slice.length
-                ? slice[hoverIdx - offset]
-                : null;
+            const scrubbed = hoverIdx !== null && hoverIdx >= offset && hoverIdx - offset < slice.length ? slice[hoverIdx - offset] : null;
             return (
               <div
                 key={h.id}
@@ -333,7 +316,10 @@ export const PulseMatrixView: React.FC<PulseMatrixViewProps> = ({
             />
           </div>
 
-          <div className="flex items-center gap-1 p-0.5 rounded-lg border" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+          <div
+            className="flex items-center gap-1 p-0.5 rounded-lg border"
+            style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+          >
             {(['all', 'online', 'degraded', 'offline'] as const).map((s) => (
               <button
                 key={s}
@@ -372,7 +358,10 @@ export const PulseMatrixView: React.FC<PulseMatrixViewProps> = ({
         <div className="overflow-auto flex-1">
           <table className="w-full text-left border-collapse text-xs">
             <thead className="sticky top-0 z-10" style={{ backgroundColor: 'var(--orb-surface)' }}>
-              <tr className="border-b text-[10.5px] uppercase tracking-wider" style={{ borderColor: 'var(--orb-border)', color: 'var(--orb-text-dim)' }}>
+              <tr
+                className="border-b text-[10.5px] uppercase tracking-wider"
+                style={{ borderColor: 'var(--orb-border)', color: 'var(--orb-text-dim)' }}
+              >
                 <th className="py-2.5 px-3 font-semibold">
                   <button onClick={() => toggleSort('name')} className="flex items-center gap-1 cursor-pointer">
                     Host / Device <ArrowUpDown className="w-3 h-3" />
@@ -429,10 +418,7 @@ export const PulseMatrixView: React.FC<PulseMatrixViewProps> = ({
                   >
                     <td className="py-2 px-3">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: col, boxShadow: `0 0 8px ${col}88` }}
-                        />
+                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: col, boxShadow: `0 0 8px ${col}88` }} />
                         <span style={{ color: 'var(--orb-text-muted)' }}>
                           <DeviceIcon deviceClass={h.deviceClass} className="w-4 h-4" />
                         </span>
@@ -490,9 +476,7 @@ export const PulseMatrixView: React.FC<PulseMatrixViewProps> = ({
                     </td>
 
                     <td className="py-2 px-2.5 text-right font-mono-tabular whitespace-nowrap">
-                      <span className={h.stats.lossPct > 0 ? 'text-rose-400 font-semibold' : 'text-emerald-400'}>
-                        {h.stats.lossPct}%
-                      </span>
+                      <span className={h.stats.lossPct > 0 ? 'text-rose-400 font-semibold' : 'text-emerald-400'}>{h.stats.lossPct}%</span>
                     </td>
 
                     <td className="py-2 px-2.5">
@@ -535,7 +519,7 @@ export const PulseMatrixView: React.FC<PulseMatrixViewProps> = ({
                           <Route className="w-3.5 h-3.5" />
                         </button>
                         <button
-                          onClick={() => void window.orb.deepScanHost(h.id)}
+                          onClick={() => void runDeepScan(h.id)}
                           title="Deep Port & TLS Scan"
                           className="p-1.5 rounded hover:bg-slate-500/20 text-amber-400/80 hover:text-amber-300 cursor-pointer"
                         >

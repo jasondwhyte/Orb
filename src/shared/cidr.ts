@@ -2,6 +2,43 @@
  * Pure IPv4 CIDR, range parsing, and subnet math utilities.
  */
 
+/** IPv6 literal, optionally with a zone (fe80::1%12). Accepts an embedded IPv4 tail (::ffff:10.0.0.1). */
+export function isValidIpv6(value: string): boolean {
+  let v = value.trim();
+  const zone = v.indexOf('%');
+  if (zone >= 0) {
+    if (!/^[A-Za-z0-9_.-]+$/.test(v.slice(zone + 1))) return false;
+    v = v.slice(0, zone);
+  }
+  if (!v.includes(':')) return false;
+  const lastColon = v.lastIndexOf(':');
+  const tail = v.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    if (!isValidIpv4(tail)) return false;
+    v = `${v.slice(0, lastColon + 1)}0:0`;
+  }
+  const halves = v.split('::');
+  if (halves.length > 2) return false;
+  const groups = (part: string) => (part === '' ? [] : part.split(':'));
+  const all = [...groups(halves[0]), ...(halves.length === 2 ? groups(halves[1]) : [])];
+  if (!all.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g))) return false;
+  return halves.length === 2 ? all.length <= 7 : all.length === 8;
+}
+
+export function isValidIpAddress(value: string): boolean {
+  return isValidIpv4(value) || isValidIpv6(value);
+}
+
+/** Global unicast first, then unique-local, then link-local; multicast and unspecified are not device addresses. */
+export function ipv6Rank(ip: string): number {
+  const first = parseInt(ip.split(':')[0] || '0', 16);
+  if (ip === '::' || ip === '::1' || (first & 0xff00) === 0xff00) return -1;
+  if ((first & 0xe000) === 0x2000) return 0;
+  if ((first & 0xfe00) === 0xfc00) return 1;
+  if ((first & 0xffc0) === 0xfe80) return 2;
+  return 3;
+}
+
 export function isValidIpv4(ip: string): boolean {
   const parts = ip.trim().split('.');
   if (parts.length !== 4) return false;
@@ -171,7 +208,7 @@ export function expandTargets(input: string, maxHosts = 1024): string[] {
     }
 
     // Single IP or hostname
-    if (isValidIpv4(token) || /^[a-zA-Z0-9][a-zA-Z0-9.-]{1,253}$/.test(token)) {
+    if (isValidIpv4(token) || isValidIpv6(token) || /^[a-zA-Z0-9][a-zA-Z0-9.-]{1,253}$/.test(token)) {
       add(token);
     }
   }
@@ -183,10 +220,16 @@ export function expandTargets(input: string, maxHosts = 1024): string[] {
  * For large subnets like /20 or /16 (e.g. Hyper-V/WSL 172.29.112.0/20),
  * narrow automatic active sweeps around the host's /24 unless user requests wider.
  */
+/** Most addresses one sweep will probe. Larger ranges are cut and the user is told. */
+export const SCAN_ADDRESS_LIMIT = 4096;
+
+/** Adapter subnets up to this size are swept whole; larger ones are narrowed to the /24 around this PC. */
+export const ADAPTER_SWEEP_MIN_PREFIX = 22;
+
 export function smartScanCidr(interfaceIp: string, cidr: string): string {
   const parsed = parseCidr(cidr);
   if (!parsed) return cidr;
-  if (parsed.prefix >= 23) return cidr; // /23 (510 hosts) or smaller is fast to sweep directly
+  if (parsed.prefix >= ADAPTER_SWEEP_MIN_PREFIX) return cidr; // /22 (1,022 hosts) or smaller is swept directly
   if (isValidIpv4(interfaceIp)) {
     const parts = interfaceIp.split('.');
     return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;

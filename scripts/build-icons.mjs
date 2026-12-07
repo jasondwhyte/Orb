@@ -42,12 +42,7 @@ function encodePng(width, height, rgba) {
     rgba.copy(raw, y * stride + 1, y * width * 4, (y + 1) * width * 4);
   }
   const idat = zlib.deflateSync(raw, { level: 9 });
-  return Buffer.concat([
-    sig,
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', idat),
-    pngChunk('IEND', Buffer.alloc(0)),
-  ]);
+  return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0))]);
 }
 
 function renderOrbRgba(size, accentRgb = [34, 211, 167], secondaryRgb = [56, 189, 248]) {
@@ -103,7 +98,7 @@ function renderOrbRgba(size, accentRgb = [34, 211, 167], secondaryRgb = [56, 189
       }
 
       // Radar sweep wedge around -45 deg
-      let relAngle = angle - (-Math.PI * 0.28);
+      let relAngle = angle - -Math.PI * 0.28;
       while (relAngle < -Math.PI) relAngle += Math.PI * 2;
       while (relAngle > Math.PI) relAngle -= Math.PI * 2;
       if (relAngle < 0 && relAngle > -1.15 && normR < 0.9) {
@@ -170,12 +165,48 @@ function createIcoFromPngs(pngBuffers) {
 
 const sizes = [16, 32, 48, 64, 128, 256];
 const pngs = sizes.map((s) => ({ size: s, buf: encodePng(s, s, renderOrbRgba(s)) }));
+const orb256 = pngs.find((p) => p.size === 256).buf;
 fs.writeFileSync(path.join(outDir, 'orb.ico'), createIcoFromPngs(pngs));
-fs.writeFileSync(path.join(outDir, 'orb-256.png'), pngs.find((p) => p.size === 256).buf);
+fs.writeFileSync(path.join(outDir, 'orb-256.png'), orb256);
+
+// Keep renderer-bundled logo in sync for in-app branding & CI builds
+const rendererAssetsDir = path.resolve(process.cwd(), 'src', 'renderer', 'assets');
+fs.mkdirSync(rendererAssetsDir, { recursive: true });
+fs.writeFileSync(path.join(rendererAssetsDir, 'orb-logo.png'), orb256);
 
 // Tray status icons (healthy, degraded, critical)
 fs.writeFileSync(path.join(outDir, 'tray-ok.png'), encodePng(32, 32, renderOrbRgba(32, [34, 211, 167], [56, 189, 248])));
 fs.writeFileSync(path.join(outDir, 'tray-warn.png'), encodePng(32, 32, renderOrbRgba(32, [245, 158, 11], [251, 191, 36])));
 fs.writeFileSync(path.join(outDir, 'tray-crit.png'), encodePng(32, 32, renderOrbRgba(32, [244, 63, 94], [251, 113, 133])));
 
-console.log('[Orb] Generated Windows .ico and tray status PNGs in dist/assets');
+// Microsoft Store (MSIX/AppX) tile images. electron-builder reads them from <buildResources>/appx,
+// which package.json points at dist/build. Tiles sit on the manifest's dark backgroundColor, so the
+// orb is drawn on a transparent canvas with the padding Windows expects for each tile.
+function renderTile(width, height, orbFraction) {
+  const orbSize = Math.round(Math.min(width, height) * orbFraction);
+  const orb = renderOrbRgba(orbSize);
+  const out = Buffer.alloc(width * height * 4);
+  const ox = Math.floor((width - orbSize) / 2);
+  const oy = Math.floor((height - orbSize) / 2);
+  for (let y = 0; y < orbSize; y++) {
+    orb.copy(out, ((oy + y) * width + ox) * 4, y * orbSize * 4, (y + 1) * orbSize * 4);
+  }
+  return encodePng(width, height, out);
+}
+
+const appxDir = path.resolve(process.cwd(), 'dist', 'build', 'appx');
+fs.mkdirSync(appxDir, { recursive: true });
+const tiles = [
+  { name: 'StoreLogo', w: 50, h: 50, orb: 1 },
+  { name: 'Square44x44Logo', w: 44, h: 44, orb: 0.86 },
+  { name: 'Square150x150Logo', w: 150, h: 150, orb: 0.62 },
+  { name: 'Wide310x150Logo', w: 310, h: 150, orb: 0.62 },
+];
+for (const t of tiles) {
+  for (const scale of [100, 200]) {
+    const f = scale / 100;
+    fs.writeFileSync(path.join(appxDir, `${t.name}.scale-${scale}.png`), renderTile(t.w * f, t.h * f, t.orb));
+  }
+}
+
+console.log('[Orb] Generated Windows .ico, tray status PNGs and Store tiles in dist/assets and dist/build/appx');

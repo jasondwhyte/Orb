@@ -3,6 +3,7 @@ import type {
   AlertRule,
   AppSettings,
   BootstrapState,
+  EngineStatus,
   GlobalSummary,
   HostRecord,
   NetworkAdapterInfo,
@@ -46,6 +47,8 @@ export function useOrbStore() {
     unacknowledgedAlerts: 0,
   });
   const [tailscaleAvailable, setTailscaleAvailable] = useState(false);
+  const [tailscaleError, setTailscaleError] = useState<string | undefined>(undefined);
+  const [engine, setEngine] = useState<EngineStatus>({ ok: true });
 
   const [activeView, setActiveView] = useState<ViewId>('radar');
   const [selectedNetworkId, setSelectedNetworkId] = useState<string | null>(null);
@@ -56,6 +59,7 @@ export function useOrbStore() {
   const [hudOpen, setHudOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [addNetworkOpen, setAddNetworkOpen] = useState(false);
+  const [editingNetwork, setEditingNetwork] = useState<NetworkGroup | null>(null);
   const [addHostOpen, setAddHostOpen] = useState(false);
   const [lastPulseMap, setLastPulseMap] = useState<Record<string, number>>({});
 
@@ -76,6 +80,8 @@ export function useOrbStore() {
     settingsRef.current = state.settings;
     setSummary(state.summary);
     setTailscaleAvailable(state.tailscaleAvailable);
+    setTailscaleError(state.tailscaleError);
+    setEngine(state.engine ?? { ok: true });
     document.documentElement.setAttribute('data-theme', state.settings.theme || 'obsidian');
     setLoaded(true);
   }, []);
@@ -102,7 +108,7 @@ export function useOrbStore() {
         prev.map((h) => {
           const u = updateMap.get(h.id);
           if (!u) return h;
-          const samples = [...h.recentSamples, u.latestSample];
+          const samples = u.latestSample ? [...h.recentSamples, u.latestSample] : h.recentSamples;
           if (samples.length > 180) samples.shift();
           return {
             ...h,
@@ -191,6 +197,8 @@ export function useOrbStore() {
     settings,
     summary,
     tailscaleAvailable,
+    tailscaleError,
+    engine,
     activeView,
     setActiveView,
     selectedNetworkId,
@@ -210,6 +218,8 @@ export function useOrbStore() {
     setPaletteOpen,
     addNetworkOpen,
     setAddNetworkOpen,
+    editingNetwork,
+    setEditingNetwork,
     addHostOpen,
     setAddHostOpen,
     lastPulseMap,

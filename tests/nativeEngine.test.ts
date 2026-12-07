@@ -1,11 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
 import path from 'node:path';
 import { NativeBridge } from '../src/main/nativeBridge';
 import { probeDnsServer, probeHttpTiming } from '../src/main/monitoring/probes';
 import { discoverTailscalePeers } from '../src/main/discovery/tailscale';
 
-describe('Native Win32 Engine Live Integration', () => {
-  const bridge = new NativeBridge(path.resolve(process.cwd(), 'dist/native/OrbEngine.exe'));
+const ENGINE_EXE = path.resolve(process.cwd(), 'dist/native/OrbEngine.exe');
+
+// Needs Windows and a compiled engine ("pnpm run build:native"); CI runs it on windows-latest.
+describe.skipIf(process.platform !== 'win32' || !fs.existsSync(ENGINE_EXE))('Native Win32 Engine Live Integration', () => {
+  const bridge = new NativeBridge(ENGINE_EXE);
 
   beforeAll(() => {
     bridge.start();
@@ -56,6 +60,35 @@ describe('Native Win32 Engine Live Integration', () => {
     const mtu = await bridge.pathMtu({ target: '127.0.0.1', maxMtu: 1500 });
     expect(mtu.mtu).toBe(1500);
     expect(mtu.mss).toBe(1460);
+  });
+
+  it('pings and traces IPv6 loopback', async () => {
+    const lo6 = await bridge.ping({ target: '::1', payloadSize: 32, ttl: 64 });
+    expect(lo6.resolvedIp).toBe('::1');
+    expect(lo6.alive).toBe(true);
+    expect(lo6.status).toBe('Success');
+    expect(lo6.rttMs).not.toBeNull();
+
+    const batch = await bridge.pingBatch({ targets: ['::1', '127.0.0.1'], timeoutMs: 1500 });
+    expect(batch.every((r) => r.alive)).toBe(true);
+
+    const trace = await bridge.traceStep({ target: '::1', maxHops: 4, timeoutMs: 800 });
+    expect(trace.resolvedIp).toBe('::1');
+    expect(trace.reached).toBe(true);
+  });
+
+  it('reads the neighbour cache with GetIpNetTable2, matching the IPv4 ARP table', async () => {
+    // ARP first: an entry that appears in between only makes the second list longer.
+    const arp = await bridge.getArpTable();
+    const v4 = await bridge.neighbors({ family: 4 });
+    const v6 = await bridge.neighbors({ family: 6 });
+    expect(v4.every((n) => n.family === 4 && /^\d+\.\d+\.\d+\.\d+$/.test(n.ip))).toBe(true);
+    expect(v6.every((n) => n.family === 6 && n.ip.includes(':') && !n.ip.includes('%'))).toBe(true);
+    // Same kernel table through two APIs: if the MIB_IPNET_ROW2 offsets were wrong, IP/MAC pairs would not line up.
+    const byIp = new Map(v4.map((n) => [n.ip, n.mac]));
+    const shared = arp.filter((a) => byIp.has(a.ip));
+    expect(shared.length).toBe(arp.length);
+    for (const a of shared) expect(byIp.get(a.ip)).toBe(a.mac);
   });
 
   it('executes HTTP(S) timing waterfall and DNS query probes', async () => {

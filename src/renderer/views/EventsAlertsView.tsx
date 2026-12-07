@@ -1,26 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  Bell,
-  Camera,
-  CheckCheck,
-  CheckCircle2,
-  GitCompare,
-  Info,
-  OctagonAlert,
-  Plus,
-  Send,
-  Trash2,
-} from 'lucide-react';
-import type {
-  AlertConditionType,
-  AlertRule,
-  EventSeverity,
-  NetworkGroup,
-  NetworkSnapshot,
-  OrbEvent,
-  SnapshotDiff,
-} from '@shared/types';
+import { AlertTriangle, Bell, Camera, CheckCheck, CheckCircle2, GitCompare, Info, OctagonAlert, Plus, Send, Trash2 } from 'lucide-react';
+import type { AlertConditionType, AlertRule, EventSeverity, NetworkGroup, NetworkSnapshot, OrbEvent, SnapshotDiff } from '@shared/types';
 import { formatRelativeTime } from '../utils/format';
 
 interface EventsAlertsViewProps {
@@ -31,13 +11,7 @@ interface EventsAlertsViewProps {
   onSelectHost: (id: string) => void;
 }
 
-export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({
-  events,
-  alertRules,
-  snapshots,
-  networks,
-  onSelectHost,
-}) => {
+export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({ events, alertRules, snapshots, networks, onSelectHost }) => {
   const [tab, setTab] = useState<'events' | 'rules' | 'snapshots'>('events');
   const [sevFilter, setSevFilter] = useState<'all' | EventSeverity>('all');
   const [snapName, setSnapName] = useState('');
@@ -99,7 +73,10 @@ export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-xl border" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+        <div
+          className="flex items-center gap-1 p-1 rounded-xl border"
+          style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+        >
           {(
             [
               { id: 'events', label: `Timeline (${events.length})` },
@@ -126,7 +103,10 @@ export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({
       {tab === 'events' && (
         <div className="flex-1 min-h-0 flex flex-col gap-3">
           <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 p-0.5 rounded-lg border" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+            <div
+              className="flex items-center gap-1 p-0.5 rounded-lg border"
+              style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+            >
               {(['all', 'critical', 'warning', 'recovery', 'info'] as const).map((s) => (
                 <button
                   key={s}
@@ -275,7 +255,9 @@ export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({
 
                 <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 text-xs">
                   <div>
-                    <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Condition</label>
+                    <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                      Condition
+                    </label>
                     <select
                       value={rule.condition}
                       onChange={(e) => void window.orb.upsertAlertRule({ ...rule, condition: e.target.value as AlertConditionType })}
@@ -291,7 +273,9 @@ export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Threshold</label>
+                    <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                      Threshold
+                    </label>
                     <input
                       type="number"
                       defaultValue={rule.threshold}
@@ -301,7 +285,9 @@ export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Cooldown (sec)</label>
+                    <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                      Cooldown (sec)
+                    </label>
                     <input
                       type="number"
                       defaultValue={rule.cooldownSec}
@@ -311,7 +297,9 @@ export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Network Scope</label>
+                    <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                      Network Scope
+                    </label>
                     <select
                       value={rule.networkId || ''}
                       onChange={(e) => void window.orb.upsertAlertRule({ ...rule, networkId: e.target.value || undefined })}
@@ -320,7 +308,9 @@ export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({
                     >
                       <option value="">All Networks</option>
                       {networks.map((n) => (
-                        <option key={n.id} value={n.id}>{n.name}</option>
+                        <option key={n.id} value={n.id}>
+                          {n.name}
+                        </option>
                       ))}
                     </select>
                   </div>
@@ -369,7 +359,9 @@ export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({
             style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
           >
             <div className="flex-1 min-w-[200px]">
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Baseline Name</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Baseline Name
+              </label>
               <input
                 value={snapName}
                 onChange={(e) => setSnapName(e.target.value)}
@@ -379,7 +371,9 @@ export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({
               />
             </div>
             <div className="w-48">
-              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>Scope</label>
+              <label className="block text-[10px] uppercase mb-1" style={{ color: 'var(--orb-text-dim)' }}>
+                Scope
+              </label>
               <select
                 value={snapNetId}
                 onChange={(e) => setSnapNetId(e.target.value)}
@@ -388,7 +382,9 @@ export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({
               >
                 <option value="">All Networks</option>
                 {networks.map((n) => (
-                  <option key={n.id} value={n.id}>{n.name}</option>
+                  <option key={n.id} value={n.id}>
+                    {n.name}
+                  </option>
                 ))}
               </select>
             </div>
@@ -403,7 +399,10 @@ export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <div className="space-y-2">
               {snapshots.length === 0 ? (
-                <div className="p-6 rounded-2xl border text-center text-xs" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)', color: 'var(--orb-text-dim)' }}>
+                <div
+                  className="p-6 rounded-2xl border text-center text-xs"
+                  style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)', color: 'var(--orb-text-dim)' }}
+                >
                   No baseline snapshots saved yet. Capture one to track device drift, rogue MACs, and port changes!
                 </div>
               ) : (
@@ -443,7 +442,10 @@ export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({
             </div>
 
             {/* Diff Results Panel */}
-            <div className="lg:col-span-2 rounded-2xl border p-4 space-y-4" style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}>
+            <div
+              className="lg:col-span-2 rounded-2xl border p-4 space-y-4"
+              style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+            >
               {activeDiff ? (
                 <>
                   <div className="flex items-center justify-between border-b pb-2.5" style={{ borderColor: 'var(--orb-border)' }}>
@@ -502,12 +504,17 @@ export const EventsAlertsView: React.FC<EventsAlertsViewProps> = ({
                       )}
                       {activeDiff.latencyShifts.length > 0 && (
                         <div>
-                          <div className="text-[10.5px] uppercase font-semibold text-cyan-400 mb-1">Significant Latency Shifts (&ge;5ms)</div>
+                          <div className="text-[10.5px] uppercase font-semibold text-cyan-400 mb-1">
+                            Significant Latency Shifts (&ge;5ms)
+                          </div>
                           {activeDiff.latencyShifts.slice(0, 8).map((l) => (
                             <div key={l.ip} className="font-mono-tabular py-1 px-2 rounded bg-slate-800/60 mb-1 flex justify-between">
-                              <span>{l.ip} {l.hostname ? `(${l.hostname})` : ''}</span>
+                              <span>
+                                {l.ip} {l.hostname ? `(${l.hostname})` : ''}
+                              </span>
                               <span className={l.deltaMs > 0 ? 'text-amber-400' : 'text-emerald-400'}>
-                                {l.baselineRttMs}ms → {l.currentRttMs}ms ({l.deltaMs > 0 ? '+' : ''}{l.deltaMs}ms)
+                                {l.baselineRttMs}ms → {l.currentRttMs}ms ({l.deltaMs > 0 ? '+' : ''}
+                                {l.deltaMs}ms)
                               </span>
                             </div>
                           ))}

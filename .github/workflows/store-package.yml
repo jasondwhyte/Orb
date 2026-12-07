@@ -1,0 +1,52 @@
+name: Store package
+
+# Builds the .appx to upload in Partner Center. Run it from the Actions tab after setting the repository
+# variables below (Settings > Secrets and variables > Actions > Variables). See docs/STORE.md.
+on:
+  workflow_dispatch:
+
+jobs:
+  appx:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+      STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+      STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
+      STORE_DISPLAY_NAME: ${{ vars.STORE_DISPLAY_NAME }}
+    steps:
+      - name: Check the Partner Center identity is set
+        shell: pwsh
+        run: |
+          $missing = 'STORE_IDENTITY_NAME', 'STORE_PUBLISHER', 'STORE_PUBLISHER_DISPLAY_NAME' |
+            Where-Object { -not [Environment]::GetEnvironmentVariable($_) }
+          if ($missing) { throw "Set these repository variables first (see docs/STORE.md): $($missing -join ', ')" }
+          if ($env:STORE_PUBLISHER -notmatch '^CN=') { throw 'STORE_PUBLISHER should start with CN=, copied from Partner Center > Product identity' }
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm test
+      - name: Build the Store upload
+        shell: pwsh
+        run: |
+          $builderArgs = @(
+            '--win', 'appx', '--publish', 'never',
+            "-c.appx.identityName=$env:STORE_IDENTITY_NAME",
+            "-c.appx.publisher=$env:STORE_PUBLISHER",
+            "-c.appx.publisherDisplayName=$env:STORE_PUBLISHER_DISPLAY_NAME"
+          )
+          if ($env:STORE_DISPLAY_NAME) { $builderArgs += "-c.appx.displayName=$env:STORE_DISPLAY_NAME" }
+          pnpm exec electron-builder @builderArgs
+          if ($LASTEXITCODE -ne 0) { throw 'electron-builder failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orb-store-upload
+          path: release/*-store.appx
+          if-no-files-found: error
