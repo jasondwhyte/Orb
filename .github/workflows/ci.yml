@@ -65,7 +65,7 @@ jobs:
           Stop-Process -Id $p.Id -Force
           Get-Process -Name OrbEngine -ErrorAction SilentlyContinue | Stop-Process -Force
       # Silent updates, for real: install the direct-download build, publish a newer one on a local feed, and
-      # check the app updates itself without showing anything, both on "Restart and update now" and at next launch.
+      # check the app updates itself without showing anything, both when it is closed and at the next launch.
       - name: Silent update end to end
         shell: pwsh
         run: ./scripts/update-e2e.ps1

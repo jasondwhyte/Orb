@@ -68,5 +68,5 @@ copies that already updated stay where they are until a higher version is publis
 - **Renaming the app.** The updater takes names from `package.json`, so a rename needs no change here. Keep the
   installer's file name free of spaces.
 - **Proof it works.** `scripts/update-e2e.ps1` installs a real build on Windows, serves a newer one from a local feed, and
-  checks that the app updates itself both on *Restart and update now* and at the next launch. Windows CI runs it on every
+  checks that the app updates itself both when it is closed and at the next launch after being killed. Windows CI runs it on every
   pull request.

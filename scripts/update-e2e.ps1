@@ -4,7 +4,7 @@
 #
 # It builds two installers (the current version and a pretend newer one) that trust a throwaway key and a feed on
 # 127.0.0.1, installs the current one for this user, and then checks both ways an update gets applied:
-#   1. Settings > "Restart and update now": the app closes, the installer runs unseen, the new version reopens.
+#   1. The user closes the app: the installer runs unseen after it has shut down, and the app stays closed.
 #   2. The app is killed with an update waiting (as at shutdown): the next launch installs it and reopens.
 # Nothing may show a window or ask a question on the way. It installs and uninstalls the app for the current user.
 $ErrorActionPreference = 'Stop'
@@ -61,16 +61,14 @@ function Build-Installer([string]$version, [string]$publicKey) {
   return $exe
 }
 
-# -Accessible switches on Chromium's accessibility tree, which Invoke-AppButton reads.
-function Start-App([switch]$Accessible) {
+function Start-App {
   $install = Get-Install
   if (-not $install) { throw "$product is not installed" }
   # The uninstall entry names the uninstaller, which sits next to the app.
   if ($install.UninstallString -notmatch '^"([^"]+)"') { throw "Can't read the install folder from '$($install.UninstallString)'" }
   $exe = Join-Path (Split-Path -Parent $Matches[1]) "$product.exe"
   if (-not (Test-Path $exe)) { throw "No $exe" }
-  if ($Accessible) { Start-Process -FilePath $exe -ArgumentList '--force-renderer-accessibility' }
-  else { Start-Process -FilePath $exe }
+  Start-Process -FilePath $exe
 }
 
 function Install-Old([string]$installer) {
@@ -95,31 +93,30 @@ function Wait-Updated {
   if (-not (Get-Process -Name OrbEngine -ErrorAction SilentlyContinue)) { throw 'The probe engine is not running after the update' }
 }
 
-# Presses a button in the app's own window through Windows UI Automation, the way a screen reader would.
-# $pattern is a -like pattern for the button's accessible name.
-function Invoke-AppButton([string]$pattern, [int]$seconds = 90) {
-  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-  $isButton = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-  $deadline = (Get-Date).AddSeconds($seconds)
-  $seen = @()
-  $windows = 0
-  while ((Get-Date) -lt $deadline) {
-    foreach ($proc in (Get-App | Where-Object { $_.MainWindowHandle -ne 0 })) {
-      $windows++
-      $window = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
-      $buttons = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $isButton))
-      $seen = $buttons | ForEach-Object { $_.Current.Name }
-      $button = $buttons | Where-Object { $_.Current.Name -like $pattern } | Select-Object -First 1
-      if ($button) {
-        $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-        Write-Host "ok: pressed '$($button.Current.Name)'"
-        return
-      }
-    }
-    Start-Sleep -Seconds 2
-  }
-  throw "Could not find a button like '$pattern' in the $product window. Windows inspected: $windows. Buttons seen: $($seen -join ' | ')"
+# By default closing the window only hides the app in the tray. Turn that off in its settings, so that closing
+# the window quits it the way "Quit" in the tray menu does. The app must not be running.
+function Set-QuitOnClose {
+  $db = Join-Path $env:APPDATA "$($pkg.name)\data\orb.db"
+  if (-not (Test-Path $db)) { throw "No settings database at $db" }
+  $script = Join-Path $work 'quit-on-close.mjs'
+  @'
+import { DatabaseSync } from 'node:sqlite';
+const db = new DatabaseSync(process.argv[2]);
+const row = db.prepare('SELECT value FROM kv WHERE key = ?').get('settings');
+const settings = { ...(row ? JSON.parse(row.value) : {}), minimizeToTray: false };
+db.prepare('INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('settings', JSON.stringify(settings));
+db.close();
+'@ | Set-Content -Path $script -Encoding utf8
+  node $script $db
+  if ($LASTEXITCODE -ne 0) { throw 'Could not change the minimize-to-tray setting' }
+}
+
+# Closes the app's window the way clicking its X does, and waits for the app to exit by itself.
+function Close-App {
+  $main = Get-App | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+  if (-not $main) { throw "$product has no window to close" }
+  if (-not $main.CloseMainWindow()) { throw "$product did not accept the close request" }
+  Wait-Until "$product quit by itself after its window was closed" 60 { -not (Get-App) }
 }
 
 try {
@@ -139,12 +136,22 @@ try {
   $server = Start-Process node -ArgumentList 'scripts/serve-update-feed.mjs', "`"$feed`"", $port -PassThru -NoNewWindow `
     -RedirectStandardOutput (Join-Path $work 'feed.log')
 
-  Step "1. Install $current, let it find $next, then Restart and update now"
+  Step "1. Install $current, let it find $next, then close the app"
   Install-Old $oldInstaller
-  Start-App -Accessible
+  # A first, short run creates the settings database; it ends before the first update check (30 s after launch).
+  Start-App
+  Wait-Until 'the app created its settings database' 16 { Test-Path (Join-Path $env:APPDATA "$($pkg.name)\data\orb.db") }
+  Start-Sleep -Seconds 2
+  Stop-App
+  if (Test-Path (Join-Path $updates 'pending.json')) { throw 'The update was staged before the test was ready for it' }
+  Set-QuitOnClose
+  Start-App
   Wait-Staged
-  Invoke-AppButton 'Engine Options*'
-  Invoke-AppButton 'Restart and update now'
+  Close-App
+  Wait-Until "version $next was installed after the app closed" 240 { (Get-InstalledVersion) -eq $next }
+  Start-Sleep -Seconds 10
+  if (Get-App) { throw "$product was reopened after a silent update on close; it should stay closed" }
+  Start-App
   Wait-Updated
 
   Step "2. Install $current again, kill it with $next waiting, and launch it"
