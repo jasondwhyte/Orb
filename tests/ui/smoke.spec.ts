@@ -207,6 +207,38 @@ test('typing a quiet-hours time saves that time, once', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test('Settings says who updates this copy, and only the direct build offers controls', async ({ page }) => {
+  await openApp(page, { state: { update: { channel: 'store', state: 'idle' } } });
+  await page.keyboard.press('6');
+  const updates = page.getByRole('region', { name: 'Updates' });
+  await expect(updates.getByRole('status')).toHaveText('The Microsoft Store keeps this copy up to date.');
+  await expect(updates.getByRole('checkbox')).toHaveCount(0);
+  await expect(updates.getByRole('button')).toHaveCount(0);
+
+  await openApp(page, { state: { update: { channel: 'none', state: 'idle' } } });
+  await page.keyboard.press('6');
+  await expect(updates.getByRole('status')).toContainText("doesn't update itself");
+  await expect(updates.getByRole('button')).toHaveCount(0);
+});
+
+test('a downloaded update can be installed now or left to install by itself', async ({ page }) => {
+  const errors = await openApp(page, { state: { update: { channel: 'direct', state: 'ready', availableVersion: '0.2.0' } } });
+  await page.keyboard.press('6');
+  const updates = page.getByRole('region', { name: 'Updates' });
+  await expect(updates.getByRole('status')).toHaveText('Version 0.2.0 is downloaded and installs by itself the next time Orb closes.');
+  await expect(updates.getByRole('checkbox')).toBeChecked();
+
+  await updates.getByRole('button', { name: 'Check now' }).click();
+  await updates.getByRole('button', { name: 'Restart and update now' }).click();
+  await updates.getByRole('checkbox').click();
+  expect((await calls(page)).filter(([n]) => ['checkForUpdates', 'installUpdateNow', 'updateSettings'].includes(n))).toEqual([
+    ['checkForUpdates', []],
+    ['installUpdateNow', []],
+    ['updateSettings', [{ autoUpdate: false }]],
+  ]);
+  expect(errors).toEqual([]);
+});
+
 test('a running sweep can be stopped from Discovery Lab', async ({ page }) => {
   const errors = await openApp(page);
   await page.keyboard.press('3');

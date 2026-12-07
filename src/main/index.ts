@@ -1,4 +1,5 @@
-import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, screen, session, shell } from 'electron';
+import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, net, screen, session, shell } from 'electron';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,6 +12,7 @@ import { ObservatoryManager } from './discovery/manager';
 import { MonitorScheduler } from './monitoring/scheduler';
 import { TraceManager } from './monitoring/traceroute';
 import { registerIpcHandlers } from './ipc';
+import { Updater, parseUpdateConfig, resolveUpdateChannel } from './updater/updater';
 import { createRendererUrlCheck, hardenSession, installAppHardening, isTrustedIpcSender } from './security';
 
 // Single instance lock on Windows
@@ -35,6 +37,46 @@ let alerts: AlertEngine;
 let observatory: ObservatoryManager;
 let scheduler: MonitorScheduler;
 let tracer: TraceManager;
+let updater: Updater;
+
+/** The update feed and signing key a release build writes into package.json; absent in other builds. */
+function readUpdateConfig() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8')) as { updates?: unknown };
+    return parseUpdateConfig(pkg.updates);
+  } catch {
+    return null;
+  }
+}
+
+function createUpdater(isEnabled: () => boolean): Updater {
+  const config = readUpdateConfig();
+  const installDir = path.dirname(process.execPath);
+  return new Updater({
+    channel: resolveUpdateChannel({
+      platform: process.platform,
+      isPackaged: app.isPackaged,
+      windowsStore: Boolean(process.windowsStore),
+      config,
+      installDir,
+    }),
+    config,
+    currentVersion: app.getVersion(),
+    dir: path.join(app.getPath('userData'), 'updates'),
+    installDir,
+    // Chromium's network stack, so the user's system proxy settings apply.
+    fetch: ((input: string | URL, init?: RequestInit) => net.fetch(String(input), init)) as typeof fetch,
+    launchInstaller: (file, args) => {
+      const child = spawn(file, args, { detached: true, stdio: 'ignore' });
+      child.on('error', () => undefined);
+      child.unref();
+    },
+    isEnabled,
+    onStatus: () => {
+      if (scheduler) broadcast('orb:state:sync', { reason: 'update', state: getBootstrap() });
+    },
+  });
+}
 
 function resolveAsset(filename: string): string {
   const candidates = [
@@ -81,6 +123,7 @@ function getBootstrap(): BootstrapState {
     tailscaleAvailable: observatory.isTailscaleAvailable(),
     tailscaleError: observatory.getTailscaleError(),
     engine: native.getStatus(),
+    update: updater.getStatus(),
   };
 }
 
@@ -253,11 +296,19 @@ app
   .then(async () => {
     hardenSession(session.defaultSession);
     const dataDir = path.join(app.getPath('userData'), 'data');
+    db = new OrbDatabase(dataDir);
+
+    // Before the probe engine starts and holds files in the install folder open: if an update was downloaded
+    // earlier and never got installed, install it now and reopen on the new version.
+    updater = createUpdater(() => (observatory ? observatory.getSettings() : db.loadSettings()).autoUpdate);
+    if (updater.applyPendingAtStartup()) {
+      app.quit();
+      return;
+    }
+
     native = new NativeBridge();
     // start() records a failure instead of throwing, so the window still opens and can explain it.
     native.start();
-
-    db = new OrbDatabase(dataDir);
 
     alerts = new AlertEngine(
       db,
@@ -338,6 +389,15 @@ app
       tracer,
       getBootstrap,
       broadcastState: (reason) => broadcast('orb:state:sync', { reason, state: getBootstrap() }),
+      updater: {
+        check: () => updater.checkNow({ force: true }),
+        installNow: () => {
+          if (!updater.requestInstallNow()) return false;
+          isQuitting = true;
+          app.quit();
+          return true;
+        },
+      },
       windowControls: {
         minimize: () => mainWindow?.minimize(),
         toggleMaximize: () => {
@@ -389,6 +449,7 @@ app
 
     mainWindow = createMainWindow();
     setupTray();
+    updater.start();
   })
   .catch((err) => {
     dialog.showErrorBox('Orb could not start', err instanceof Error ? err.stack || err.message : String(err));
@@ -397,11 +458,17 @@ app
 
 app.on('before-quit', () => {
   isQuitting = true;
+  updater?.stop();
   tracer?.stopAll();
   scheduler?.stop();
   observatory?.stop();
   native?.stop();
   db?.close();
+});
+
+// Everything is shut down by now, so a downloaded update can replace the files without anyone noticing.
+app.on('will-quit', () => {
+  updater?.applyOnQuit();
 });
 
 app.on('window-all-closed', () => {

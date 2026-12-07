@@ -230,6 +230,7 @@ export function buildFixtureState(overrides: Partial<BootstrapState> = {}): Boot
     },
     tailscaleAvailable: false,
     engine: { ok: true },
+    update: { channel: 'none', state: 'idle' },
     ...overrides,
   };
 }

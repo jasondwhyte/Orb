@@ -39,7 +39,7 @@ jobs:
   # Full build on Windows: compiles the C# engine with csc.exe and runs the live engine tests too.
   windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -64,6 +64,11 @@ jobs:
           if ($p.HasExited) { throw "Orb exited during startup with code $($p.ExitCode)" }
           Stop-Process -Id $p.Id -Force
           Get-Process -Name OrbEngine -ErrorAction SilentlyContinue | Stop-Process -Force
+      # Silent updates, for real: install the direct-download build, publish a newer one on a local feed, and
+      # check the app updates itself without showing anything, both on "Restart and update now" and at next launch.
+      - name: Silent update end to end
+        shell: pwsh
+        run: ./scripts/update-e2e.ps1
       # The Store build is an unsigned .appx that Microsoft signs on submission. To prove it installs and runs,
       # build one with a throwaway publisher, sign it with a self-signed certificate trusted only on this runner,
       # install it, and launch it through its package identity.

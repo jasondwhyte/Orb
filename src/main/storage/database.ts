@@ -27,6 +27,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   rollupRetentionDays: 90,
   quietHours: { enabled: false, start: '22:00', end: '07:00', allowCritical: false },
   minimizeToTray: true,
+  autoUpdate: true,
   windowsNotifications: true,
   soundEnabled: false,
   soundVolume: 0.35,

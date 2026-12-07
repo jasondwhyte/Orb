@@ -107,7 +107,11 @@ pnpm run package:nsis
 pnpm run install:local
 ```
 
-This builds `release\Orb Setup 0.1.0.exe` and installs **Orb** per-user into `%LOCALAPPDATA%\Programs\Orb\` with Start Menu & Desktop shortcuts and Windows Installed Apps uninstaller registration.
+This builds `release\Orb-Setup-0.1.0.exe` and installs **Orb** per-user into `%LOCALAPPDATA%\Programs\Orb\` with Start Menu & Desktop shortcuts and Windows Installed Apps uninstaller registration.
+
+### Silent updates
+
+Release builds of the installer update themselves in the background and install the new version when Orb closes, with no prompts. Store installs are updated by the Store instead. [docs/UPDATES.md](docs/UPDATES.md) covers the one-time setup, how each release is published, and how updates are verified.
 
 ### Microsoft Store
 

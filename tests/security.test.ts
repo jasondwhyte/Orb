@@ -98,6 +98,7 @@ describe('IPC gate', () => {
       tracer: { startSession: vi.fn(), stopSession: vi.fn(), runPathMtu: vi.fn() } as never,
       getBootstrap: () => ({ ok: true }) as never,
       broadcastState: () => {},
+      updater: { check: vi.fn(async () => ({ channel: 'direct', state: 'idle' }) as const), installNow: vi.fn(() => true) },
       windowControls: { minimize: vi.fn(), toggleMaximize: vi.fn(), close: vi.fn(), toggleHud: vi.fn(), focusMain: vi.fn() },
     };
     registerIpcHandlers(deps);
@@ -114,6 +115,26 @@ describe('IPC gate', () => {
       expect(() => fn(foreign), channel).toThrow(/untrusted frame/);
     }
     expect(deps.windowControls.close).not.toHaveBeenCalled();
+    expect(deps.updater.check).not.toHaveBeenCalled();
+    expect(deps.updater.installNow).not.toHaveBeenCalled();
+  });
+
+  it('checks for updates when automatic updates are switched on, and only then', () => {
+    const deps = register();
+    const update = handlers.get('orb:settings:update')!;
+    expect(h!.observatory.getSettings().autoUpdate).toBe(true);
+    update(trusted, { autoUpdate: true });
+    update(trusted, { soundEnabled: true });
+    update(trusted, { autoUpdate: false });
+    expect(deps.updater.check).not.toHaveBeenCalled();
+    expect(h!.observatory.getSettings().autoUpdate).toBe(false);
+    update(trusted, { autoUpdate: 'yes' });
+    expect(h!.observatory.getSettings().autoUpdate).toBe(true);
+    expect(deps.updater.check).toHaveBeenCalledTimes(1);
+
+    handlers.get('orb:update:check')!(trusted);
+    expect(deps.updater.check).toHaveBeenCalledTimes(2);
+    expect(handlers.get('orb:update:install')!(trusted)).toBe(true);
   });
 
   it('answers Orb and validates diagnostic input', async () => {

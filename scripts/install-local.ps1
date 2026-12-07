@@ -1,7 +1,7 @@
 ﻿$ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$installer = Get-ChildItem -Path (Join-Path $root 'release') -Filter 'Orb Setup *.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$installer = Get-ChildItem -Path (Join-Path $root 'release') -Filter 'Orb-Setup-*.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 
 if ($installer) {
     Write-Host "[Orb] Running silent per-user Windows installer: $($installer.FullName)"

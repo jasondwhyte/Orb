@@ -4,6 +4,7 @@ import type {
   AppSettings,
   BootstrapState,
   EngineStatus,
+  UpdateStatus,
   GlobalSummary,
   HostRecord,
   NetworkAdapterInfo,
@@ -49,6 +50,7 @@ export function useOrbStore() {
   const [tailscaleAvailable, setTailscaleAvailable] = useState(false);
   const [tailscaleError, setTailscaleError] = useState<string | undefined>(undefined);
   const [engine, setEngine] = useState<EngineStatus>({ ok: true });
+  const [update, setUpdate] = useState<UpdateStatus>({ channel: 'none', state: 'idle' });
 
   const [activeView, setActiveView] = useState<ViewId>('radar');
   const [selectedNetworkId, setSelectedNetworkId] = useState<string | null>(null);
@@ -82,6 +84,7 @@ export function useOrbStore() {
     setTailscaleAvailable(state.tailscaleAvailable);
     setTailscaleError(state.tailscaleError);
     setEngine(state.engine ?? { ok: true });
+    setUpdate(state.update ?? { channel: 'none', state: 'idle' });
     document.documentElement.setAttribute('data-theme', state.settings.theme || 'obsidian');
     setLoaded(true);
   }, []);
@@ -199,6 +202,7 @@ export function useOrbStore() {
     tailscaleAvailable,
     tailscaleError,
     engine,
+    update,
     activeView,
     setActiveView,
     selectedNetworkId,

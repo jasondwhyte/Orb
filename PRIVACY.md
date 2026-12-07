@@ -25,8 +25,11 @@ version removes its data. The direct-download version leaves it in `%APPDATA%\or
   or when you start a scan.
 - **Tools you run yourself**, such as traceroute, Path MTU, HTTP timing and the DNS benchmark (which asks several public DNS
   servers to resolve the name you enter).
+- **Update checks.** The direct-download version asks its download site (hosted on GitHub) a few times a day whether a newer
+  version exists, and downloads it if so. The request carries nothing about you or your network. You can turn this off in
+  Settings. The Microsoft Store version is updated by the Store instead.
 - **Webhooks you set up.** If you add a webhook URL, Orb sends alert details (device name, address and what happened) to that URL.
-  Orb sends nothing to third parties otherwise.
+  Apart from the items in this list, Orb sends nothing to third parties.
 
 ## Contact
 

@@ -1,0 +1,59 @@
+name: Direct-download release
+
+# Builds the installer that updates itself, plus the signed update.json that installed copies look for.
+# Run it from the Actions tab after the one-time setup in docs/UPDATES.md. It publishes nothing: you upload
+# the two files it produces to a release in the public downloads repository.
+on:
+  workflow_dispatch:
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      UPDATE_FEED_URL: ${{ vars.UPDATE_FEED_URL }}
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+    steps:
+      - name: Check the update settings are in place
+        shell: pwsh
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY != '' }}
+        run: |
+          $missing = 'UPDATE_FEED_URL', 'UPDATE_PUBLIC_KEY' | Where-Object { -not [Environment]::GetEnvironmentVariable($_) }
+          if ($missing) { throw "Set these repository variables first (see docs/UPDATES.md): $($missing -join ', ')" }
+          if ($env:HAS_SIGNING_KEY -ne 'true') { throw 'Set the repository secret UPDATE_SIGNING_KEY first (see docs/UPDATES.md)' }
+          if ($env:UPDATE_FEED_URL -notmatch '^https://') { throw 'UPDATE_FEED_URL must start with https://' }
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm test
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          pnpm exec electron-builder --win nsis --publish never `
+            "-c.extraMetadata.updates.feedUrl=$env:UPDATE_FEED_URL" `
+            "-c.extraMetadata.updates.publicKey=$env:UPDATE_PUBLIC_KEY"
+          if ($LASTEXITCODE -ne 0) { throw 'electron-builder failed' }
+      - name: Sign the update manifest
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          $installer = Get-ChildItem release\*-Setup-*.exe | Select-Object -First 1
+          if (-not $installer) { throw 'No installer was built' }
+          node scripts/make-update-manifest.mjs $installer.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Signing the update manifest failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orb-direct-release
+          path: |
+            release/*-Setup-*.exe
+            release/update.json
+          if-no-files-found: error
