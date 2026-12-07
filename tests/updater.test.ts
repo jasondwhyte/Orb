@@ -480,6 +480,32 @@ describe('Updater', () => {
     expect(launches).toHaveLength(2);
   });
 
+  it('leaves a running installer and its record alone when the feed moves on', async () => {
+    const first = publish('1.1.0');
+    await make().checkNow();
+    expect(make().applyOnQuit()).toBe(true);
+    clock += 3600_000;
+    runningInstallers = [first];
+
+    // A newer release, and later a withdrawal, arrive while the first installer is still open.
+    publish('1.2.0', Buffer.from('second installer'));
+    const reopened = make();
+    expect(await reopened.checkNow({ force: true })).toMatchObject({ state: 'ready', availableVersion: '1.1.0' });
+    publish('1.0.0');
+    await reopened.checkNow({ force: true });
+    expect(requests).toEqual(['update.json', first]);
+    expect(staged()).toEqual([first, 'pending.json']);
+    expect(reopened.requestInstallNow()).toBe(false);
+    expect(reopened.applyOnQuit()).toBe(false);
+    expect(launches).toHaveLength(1);
+
+    // Once that installer has gone, the feed is followed again.
+    runningInstallers = [];
+    const second = publish('1.2.0', Buffer.from('second installer'));
+    expect(await make().checkNow()).toMatchObject({ state: 'ready', availableVersion: '1.2.0' });
+    expect(staged()).toEqual([second, 'pending.json']);
+  });
+
   it('tries at launch only once per version, so a failing install cannot keep closing the app', async () => {
     publish('1.1.0');
     await make().checkNow();

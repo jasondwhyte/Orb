@@ -288,18 +288,23 @@ export class Updater {
 
   // ---- installing -----------------------------------------------------------------------------
 
+  /** True while the installer for the staged update has been started and may still be running. */
+  private installUnderWay(pending: Staged): boolean {
+    const { record, manifest } = pending;
+    if (record.installStartedAt === undefined) return false;
+    const sinceStart = this.now() - record.installStartedAt;
+    if (sinceStart >= 0 && sinceStart < INSTALL_IN_PROGRESS_MS) return true;
+    // Past that window, an installer that is still open (waiting at a prompt, say) still counts.
+    return this.deps.isProcessRunning(manifest.file);
+  }
+
   /**
    * Why the staged update can't be installed right now, or null when it can. Giving up on a version that
    * keeps failing is recorded here, so it happens once whoever asks.
    */
   private installBlocker(pending: Staged, atStartup: boolean): 'in-progress' | 'startup-tried' | 'gave-up' | null {
     const { record, manifest } = pending;
-    if (record.installStartedAt !== undefined) {
-      const sinceStart = this.now() - record.installStartedAt;
-      if (sinceStart >= 0 && sinceStart < INSTALL_IN_PROGRESS_MS) return 'in-progress';
-      // Past that window, an installer that is still open (waiting at a prompt, say) still blocks a second one.
-      if (this.deps.isProcessRunning(manifest.file)) return 'in-progress';
-    }
+    if (this.installUnderWay(pending)) return 'in-progress';
     if (atStartup && record.startupAttempts >= MAX_STARTUP_ATTEMPTS) return 'startup-tried';
     if (record.attempts >= MAX_INSTALL_ATTEMPTS) {
       // It was run and this is still the old version: stop retrying on every launch.
@@ -483,6 +488,12 @@ export class Updater {
 
   private async check(config: UpdateConfig): Promise<void> {
     const staged = this.loadPending();
+    if (staged && this.installUnderWay(staged)) {
+      // Its record is the only thing that stops a second installer, so nothing may replace or remove it until
+      // that installer has finished. Whatever the feed offers now is picked up at the next check.
+      this.setStatus({ state: 'ready', availableVersion: staged.manifest.version, needsAdmin: this.needsAdmin() || undefined });
+      return;
+    }
     this.setStatus({ state: 'checking', availableVersion: staged?.manifest.version });
 
     const manifestText = await this.fetchManifest(config);
