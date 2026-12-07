@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Database, Download, Palette, Send, Settings, Sliders, Trash2, Volume2 } from 'lucide-react';
-import type { AppSettings, ThemeId } from '@shared/types';
+import { Database, Download, Palette, RefreshCw, Send, Settings, Sliders, Trash2, Volume2 } from 'lucide-react';
+import type { AppSettings, ThemeId, UpdateStatus } from '@shared/types';
 import { formatBytes } from '../utils/format';
 import { playTelemetryCue } from '../utils/audio';
 import { isQuietTime } from '@shared/alerting';
@@ -9,7 +9,82 @@ interface SettingsViewProps {
   settings: AppSettings | null;
   version: string;
   osVersion: string;
+  update: UpdateStatus;
 }
+
+/** One sentence on where this copy's updates stand. */
+export function describeUpdate(update: UpdateStatus, autoUpdate: boolean): string {
+  if (update.channel === 'store') return 'The Microsoft Store keeps this copy up to date.';
+  if (update.channel === 'none') return "This copy doesn't update itself. Install a release build to get updates.";
+  const v = update.availableVersion;
+  switch (update.state) {
+    case 'checking':
+      return 'Checking for updates…';
+    case 'downloading':
+      return `Downloading version ${v} in the background…`;
+    case 'ready':
+      if (update.needsAdmin) return `Version ${v} is downloaded. This copy is installed for all users, so Windows will ask for permission.`;
+      return autoUpdate
+        ? `Version ${v} is downloaded and installs by itself the next time Orb closes.`
+        : `Version ${v} is downloaded. Automatic updates are off, so it waits until you install it.`;
+    case 'error':
+      return update.error || "Couldn't check for updates.";
+    default:
+      if (!update.lastCheckedAt) return autoUpdate ? 'Orb checks for updates in the background.' : 'Automatic updates are off.';
+      return `Up to date. Last checked ${new Date(update.lastCheckedAt).toLocaleString()}.`;
+  }
+}
+
+const UpdatesSection: React.FC<{ update: UpdateStatus; autoUpdate: boolean; onToggle: (on: boolean) => void }> = ({
+  update,
+  autoUpdate,
+  onToggle,
+}) => {
+  const direct = update.channel === 'direct';
+  const busy = update.state === 'checking' || update.state === 'downloading';
+  return (
+    <section
+      aria-label="Updates"
+      className="rounded-2xl border p-4 space-y-3"
+      style={{ backgroundColor: 'var(--orb-panel)', borderColor: 'var(--orb-border)' }}
+    >
+      <div className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2">
+        <RefreshCw className="w-4 h-4 text-cyan-400" /> Updates
+      </div>
+      <p
+        role="status"
+        className="text-xs"
+        style={{ color: update.state === 'error' ? 'var(--orb-warn, #fbbf24)' : 'var(--orb-text-muted)' }}
+      >
+        {describeUpdate(update, autoUpdate)}
+      </p>
+      {direct && (
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <label className="flex items-center gap-2.5 cursor-pointer">
+            <input type="checkbox" checked={autoUpdate} onChange={(e) => onToggle(e.target.checked)} className="accent-emerald-400" />
+            <span>Install updates automatically, without asking</span>
+          </label>
+          <button
+            onClick={() => void window.orb.checkForUpdates()}
+            disabled={busy}
+            className="h-8 px-3 rounded-lg border cursor-pointer disabled:opacity-50 disabled:cursor-default"
+            style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+          >
+            Check now
+          </button>
+          {update.state === 'ready' && (
+            <button
+              onClick={() => void window.orb.installUpdateNow()}
+              className="h-8 px-3 rounded-lg border border-emerald-500/50 bg-emerald-500/10 text-emerald-300 cursor-pointer"
+            >
+              Restart and update now
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+};
 
 const THEMES: Array<{ id: ThemeId; name: string; preview: [string, string, string] }> = [
   { id: 'obsidian', name: 'Obsidian Precision', preview: ['#07090d', '#22d3a7', '#38bdf8'] },
@@ -41,7 +116,7 @@ const TimeField: React.FC<{ label: string; value: string; onCommit: (value: stri
   );
 };
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, osVersion }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, osVersion, update }) => {
   const [storage, setStorage] = useState<{ engine: string; dbPath: string; sizeBytes: number; sampleCount: number } | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -90,6 +165,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
           {statusMsg}
         </div>
       )}
+
+      <UpdatesSection update={update} autoUpdate={settings.autoUpdate} onToggle={(on) => patch({ autoUpdate: on })} />
 
       {/* Themes */}
       <section

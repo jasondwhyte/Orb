@@ -22,6 +22,7 @@ import type {
   SnapshotDiff,
   TelemetryTickPayload,
   TraceSessionState,
+  UpdateStatus,
 } from '../shared/types';
 
 export interface OrbApi {
@@ -103,6 +104,8 @@ export interface OrbApi {
 
   // Settings, Storage & Export
   updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
+  checkForUpdates: () => Promise<UpdateStatus>;
+  installUpdateNow: () => Promise<boolean>;
   getStorageStats: () => Promise<{ engine: 'sqlite' | 'json'; dbPath: string; sizeBytes: number; sampleCount: number }>;
   pruneHistory: (hours: number) => Promise<number>;
   exportReport: (req: ExportRequest) => Promise<{ saved: boolean; filePath?: string }>;
@@ -173,6 +176,8 @@ const api: OrbApi = {
   diffSnapshot: (snapshotId) => ipcRenderer.invoke('orb:snapshot:diff', snapshotId),
 
   updateSettings: (patch) => ipcRenderer.invoke('orb:settings:update', patch),
+  checkForUpdates: () => ipcRenderer.invoke('orb:update:check'),
+  installUpdateNow: () => ipcRenderer.invoke('orb:update:install'),
   getStorageStats: () => ipcRenderer.invoke('orb:storage:stats'),
   pruneHistory: (hours) => ipcRenderer.invoke('orb:storage:prune', hours),
   exportReport: (req) => ipcRenderer.invoke('orb:export', req),

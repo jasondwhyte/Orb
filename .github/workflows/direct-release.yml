@@ -1,0 +1,85 @@
+name: Direct-download release
+
+# Builds the installer that updates itself and the signed update.json that installed copies look for, and puts
+# both on a DRAFT release in this repository. Nothing reaches users until you publish that draft.
+# Run it from the Actions tab after the one-time setup in docs/UPDATES.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Where installed copies look for updates: this repository's latest published release, unless overridden.
+  UPDATE_FEED_URL: ${{ vars.UPDATE_FEED_URL || format('https://github.com/{0}/releases/latest/download/', github.repository) }}
+  UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+
+jobs:
+  # Builds and tests with no access to the signing key.
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check the update settings are in place
+        shell: pwsh
+        run: |
+          if (-not $env:UPDATE_PUBLIC_KEY) { throw 'Set the repository variable UPDATE_PUBLIC_KEY first (see docs/UPDATES.md)' }
+          if ($env:UPDATE_FEED_URL -notmatch '^https://[^?#]+/$') { throw 'UPDATE_FEED_URL must be an https folder address ending in /' }
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm test
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          pnpm exec electron-builder --win nsis --publish never `
+            "-c.extraMetadata.updates.feedUrl=$env:UPDATE_FEED_URL" `
+            "-c.extraMetadata.updates.publicKey=$env:UPDATE_PUBLIC_KEY"
+          if ($LASTEXITCODE -ne 0) { throw 'electron-builder failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: release/*-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job that sees the signing key. It runs no dependencies and no build: just the signing script.
+  sign-and-draft:
+    needs: installer
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: release
+      - name: Sign the update manifest
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::error::Set the repository secret UPDATE_SIGNING_KEY first (see docs/UPDATES.md)"
+            exit 1
+          fi
+          node scripts/make-update-manifest.mjs release/*-Setup-*.exe
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          gh release create "v$version" release/*-Setup-*.exe release/update.json \
+            --draft --target "$GITHUB_SHA" --title "v$version" \
+            --notes "Installed copies update to this version by themselves once this release is published."

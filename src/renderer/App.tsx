@@ -218,7 +218,7 @@ const ObservatoryShell: React.FC = () => {
           )}
 
           {store.activeView === 'settings' && (
-            <SettingsView settings={store.settings} version={store.version} osVersion={store.osVersion} />
+            <SettingsView settings={store.settings} version={store.version} osVersion={store.osVersion} update={store.update} />
           )}
         </main>
 

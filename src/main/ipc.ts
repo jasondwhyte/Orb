@@ -3,7 +3,7 @@ import type { IpcMainInvokeEvent } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
-import type { BootstrapState, DiscoveryOptions, ExportRequest } from '../shared/types';
+import type { BootstrapState, DiscoveryOptions, ExportRequest, UpdateStatus } from '../shared/types';
 import { isValidIpv4, isValidIpv6 } from '../shared/cidr';
 import {
   validateAlertRule,
@@ -53,6 +53,12 @@ export interface IpcDependencies {
   tracer: TraceManager;
   getBootstrap: () => BootstrapState;
   broadcastState: (reason: string) => void;
+  updater: {
+    /** Looks for a new version now, even when automatic updates are off. */
+    check: () => Promise<UpdateStatus>;
+    /** Closes the app to install a downloaded update and reopen. False when nothing is waiting. */
+    installNow: () => boolean;
+  };
   windowControls: {
     minimize: () => void;
     toggleMaximize: () => boolean;
@@ -205,7 +211,15 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   handle('orb:snapshot:delete', (_ev, id: string) => observatory.deleteSnapshot(id));
   handle('orb:snapshot:diff', (_ev, snapshotId: string) => observatory.diffSnapshot(snapshotId));
 
-  handle('orb:settings:update', (_ev, patch: unknown) => observatory.updateSettings(validateSettingsPatch(patch)));
+  handle('orb:settings:update', (_ev, patch: unknown) => {
+    const clean = validateSettingsPatch(patch);
+    const turnedOnUpdates = clean.autoUpdate === true && !observatory.getSettings().autoUpdate;
+    const settings = observatory.updateSettings(clean);
+    if (turnedOnUpdates) void deps.updater.check();
+    return settings;
+  });
+  handle('orb:update:check', () => deps.updater.check());
+  handle('orb:update:install', () => deps.updater.installNow());
   handle('orb:storage:stats', () => db.getStorageStats());
   handle('orb:storage:prune', (_ev, hours: unknown) =>
     db.pruneHistory(validateNumber(hours, 'Retention (hours)', 1, 24 * 365), observatory.getSettings().rollupRetentionDays),

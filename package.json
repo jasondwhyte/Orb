@@ -23,6 +23,8 @@
     "test:ui": "pnpm run build:renderer && playwright test",
     "package:dir": "pnpm run build && electron-builder --win --dir",
     "package:nsis": "pnpm run build && electron-builder --win nsis",
+    "update:keys": "node scripts/update-keys.mjs",
+    "update:manifest": "node scripts/make-update-manifest.mjs",
     "package:store": "pnpm run build && electron-builder --win appx --publish never",
     "install:local": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1"
   },
@@ -111,6 +113,7 @@
       "artifactName": "${productName}-${version}-store.${ext}"
     },
     "nsis": {
+      "artifactName": "${productName}-Setup-${version}.${ext}",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,

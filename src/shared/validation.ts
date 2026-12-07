@@ -302,6 +302,7 @@ export function validateSettingsPatch(patch: unknown): Partial<AppSettings> {
   if (raw.quietHours !== undefined) raw.quietHours = validateQuietHours(raw.quietHours);
   if (raw.rollupRetentionDays !== undefined)
     raw.rollupRetentionDays = intInRange(raw.rollupRetentionDays, 'Summary retention (days)', 7, 730);
+  if (raw.autoUpdate !== undefined) raw.autoUpdate = Boolean(raw.autoUpdate);
   if (raw.soundVolume !== undefined) raw.soundVolume = numberInRange(raw.soundVolume, 'Sound volume', 0, 1);
   if (raw.webhookFormat !== undefined && !['generic', 'discord', 'slack', 'teams'].includes(raw.webhookFormat))
     fail('Webhook format is not supported');

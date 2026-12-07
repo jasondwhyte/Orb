@@ -2,7 +2,8 @@
 
 The Store route is free for individual developers, and Microsoft signs the package when it passes certification, so Store
 installs get no SmartScreen warning and update automatically. The free signing covers Store installs only; the direct-download
-`Orb Setup.exe` stays unsigned.
+installer stays unsigned
+(it verifies its own updates another way, see [UPDATES.md](UPDATES.md)).
 
 ## One-time setup
 

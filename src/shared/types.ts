@@ -410,6 +410,8 @@ export interface AppSettings {
   /** How long hourly summaries (uptime, average latency) are kept; they back the 7- and 30-day views. */
   rollupRetentionDays: number;
   minimizeToTray: boolean;
+  /** Direct-download build only: fetch new versions in the background and install them when the app closes. */
+  autoUpdate: boolean;
   windowsNotifications: boolean;
   soundEnabled: boolean;
   soundVolume: number; // 0..1
@@ -473,6 +475,29 @@ export interface BootstrapState {
   tailscaleAvailable: boolean;
   tailscaleError?: string;
   engine: EngineStatus;
+  update: UpdateStatus;
+}
+
+/**
+ * Who keeps this copy up to date.
+ * - `direct`: the installer build, which updates itself.
+ * - `store`: a Microsoft Store install; Windows updates it.
+ * - `none`: a development or unpacked copy, or a build made without an update feed.
+ */
+export type UpdateChannel = 'direct' | 'store' | 'none';
+
+export interface UpdateStatus {
+  channel: UpdateChannel;
+  /** `ready` means a verified installer is waiting for the app to close. */
+  state: 'idle' | 'checking' | 'downloading' | 'ready' | 'error';
+  /** The newer version being downloaded or waiting to install. */
+  availableVersion?: string;
+  /** When the feed last answered, in ms since the epoch. */
+  lastCheckedAt?: number;
+  /** Why the last check or install failed, in words a user can act on. */
+  error?: string;
+  /** The install folder can't be written without elevation, so the update can't install silently. */
+  needsAdmin?: boolean;
 }
 
 export interface EngineStatus {
