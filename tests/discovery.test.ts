@@ -211,6 +211,35 @@ describe('ObservatoryManager discovery', () => {
     expect(h.observatory.getHost(a.id)!.stale).toBe(true);
   });
 
+  it('leaves an address alone when the ARP table lists it with two MACs', async () => {
+    const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.75.0/24' });
+    h.native.arpSweepHits = [{ ip: '192.168.75.10', mac: 'AA:AA:AA:00:00:0A' }];
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    const a = h.observatory.getHosts().find((x) => x.networkId === net.id)!;
+    h.native.arpSweepHits = [{ ip: '192.168.75.10', mac: 'BB:BB:BB:00:00:0B' }];
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    const b = h.observatory.getHosts().find((x) => x.networkId === net.id && x.id !== a.id)!;
+    h.observatory.updateHost(b.id, { status: 'online' });
+
+    // Docked laptop: the Ethernet table has B (current), the Wi-Fi table still has A's old entry.
+    for (const order of [
+      [
+        { ip: '192.168.75.10', mac: 'BB:BB:BB:00:00:0B' },
+        { ip: '192.168.75.10', mac: 'AA:AA:AA:00:00:0A' },
+      ],
+      [
+        { ip: '192.168.75.10', mac: 'AA:AA:AA:00:00:0A' },
+        { ip: '192.168.75.10', mac: 'BB:BB:BB:00:00:0B' },
+      ],
+    ]) {
+      h.native.arpTable = order;
+      expect(await h.observatory.reconcileFromArpCache()).toBe(0);
+      expect(h.observatory.getHost(a.id)!.stale).toBe(true);
+      expect(h.observatory.getHost(b.id)!.stale).toBeFalsy();
+      expect(h.observatory.getHost(b.id)!.status).toBe('online');
+    }
+  });
+
   it('does not deep-scan a parked record, whose address now belongs to another device', async () => {
     const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.73.0/24' });
     h.native.arpSweepHits = [{ ip: '192.168.73.10', mac: 'AA:AA:AA:00:00:0A' }];
@@ -285,9 +314,25 @@ describe('ObservatoryManager discovery', () => {
     expect(res.cancelled).toBe(true);
     const ev = h.eventsOfKind('scan_completed').at(-1)!;
     expect(ev.title).toBe('Discovery stopped on Lab');
-    expect(ev.detail).toContain('Swept all 254 addresses');
+    expect(ev.detail).toBe('Swept all 254 addresses and kept 1 device(s) (1 new), but stopped before the last steps finished.');
     // Every address was swept, so it still counts as the baseline.
     expect(h.observatory.getNetworks().find((n) => n.id === net.id)!.lastScanAt).toBeDefined();
+  });
+
+  it('does not claim a sweep when a passive (stealth) run is stopped late', async () => {
+    const net = h.observatory.addNetwork({ name: 'Lab', kind: 'local', cidr: '10.43.0.0/24' });
+    h.native.arpTable = [{ ip: '10.43.0.10', mac: 'AA:AA:AA:00:00:43' }];
+    const native = h.native as unknown as { neighbors: () => Promise<unknown[]> };
+    native.neighbors = async () => {
+      h.observatory.cancelScan(net.id);
+      return [];
+    };
+
+    await h.observatory.scanNetwork(net.id, { ...OFFLINE_DISCOVERY, profile: 'stealth' });
+    expect(h.native.pingBatchSizes).toEqual([]);
+    const ev = h.eventsOfKind('scan_completed').at(-1)!;
+    expect(ev.title).toBe('Discovery stopped on Lab');
+    expect(ev.detail).toBe('Kept 1 device(s) (1 new), but stopped before the last steps finished.');
   });
 
   it('stops a sweep between chunks and keeps what it found', async () => {

@@ -452,7 +452,9 @@ export class ObservatoryManager {
     try {
       const arpRows = await this.native.getArpTable();
       const unique = ObservatoryManager.uniqueMacs(arpRows);
+      const conflicting = ObservatoryManager.conflictingIps(arpRows);
       for (const row of arpRows) {
+        if (conflicting.has(row.ip)) continue;
         const net = this.findNetworkForIp(row.ip);
         if (!net) continue;
         const isGw = net.gatewayIp === row.ip;
@@ -523,10 +525,11 @@ export class ObservatoryManager {
       return 0;
     }
     const unique = ObservatoryManager.uniqueMacs(rows);
+    const conflicting = ObservatoryManager.conflictingIps(rows);
     let moved = 0;
     for (const row of rows) {
       const mac = row.mac.toUpperCase();
-      if (!unique.has(mac)) continue;
+      if (!unique.has(mac) || conflicting.has(row.ip)) continue;
       const net = this.findNetworkForIp(row.ip);
       if (!net) continue;
       const known = this.findHost(net.id, row.ip, mac, true);
@@ -953,6 +956,25 @@ export class ObservatoryManager {
    * MACs that answer for more than one IP in a single observation (Wi-Fi extenders doing MAC
    * NAT, routers with several addresses) cannot identify a device, so callers match those by IP.
    */
+  /**
+   * Addresses listed with more than one MAC. Windows keeps an ARP table per interface, so a laptop on Ethernet and
+   * Wi-Fi in the same subnet can list one address twice, one entry out of date; an IP conflict looks the same. Such
+   * an address can't say which device holds it, so ARP-only paths leave it alone.
+   */
+  public static conflictingIps(entries: Array<{ ip: string; mac?: string }>): Set<string> {
+    const macsByIp = new Map<string, Set<string>>();
+    for (const e of entries) {
+      if (!e.mac) continue;
+      if (!macsByIp.has(e.ip)) macsByIp.set(e.ip, new Set());
+      macsByIp.get(e.ip)!.add(e.mac.toUpperCase());
+    }
+    return new Set(
+      Array.from(macsByIp.entries())
+        .filter(([, macs]) => macs.size > 1)
+        .map(([ip]) => ip),
+    );
+  }
+
   public static uniqueMacs(entries: Array<{ ip: string; mac?: string }>): Set<string> {
     const ipsByMac = new Map<string, Set<string>>();
     for (const e of entries) {
@@ -1019,6 +1041,11 @@ export class ObservatoryManager {
       reverseDnsLookup(host.ip, 900),
       probeNetbios(host.ip, 500),
     ]);
+
+    // While the scan ran, the device may have been deleted (or its network), moved to a new address, or parked
+    // because another device took this one. The results describe whatever answers at the old address now.
+    const current = this.hosts.get(hostId);
+    if (!current || current.stale || current.ip !== host.ip) return current ?? null;
 
     const oldOpen = new Set(host.ports.filter((p) => p.open).map((p) => p.port));
     const newOpen = openPorts.map((p) => p.port);
@@ -1500,7 +1527,11 @@ export class ObservatoryManager {
             ? `Baseline discovery complete on ${net.name}`
             : `Discovery complete on ${net.name}`,
         detail: stoppedLate
-          ? `Swept all ${targetIps.length.toLocaleString('en-US')} addresses and kept ${foundIps.size} device(s) (${newCount} new), but stopped before name lookups and port checks finished.`
+          ? `${
+              (doArp || doIcmp) && sweptCount === targetIps.length
+                ? `Swept all ${targetIps.length.toLocaleString('en-US')} addresses and kept`
+                : 'Kept'
+            } ${foundIps.size} device(s) (${newCount} new), but stopped before the last steps finished.`
           : `Found ${foundIps.size} active device(s) (${newCount} new) across ${isWatchlist ? `${targetIps.length} targets` : scanCidr}${
               isBaselineScan && newCount > 0 ? '. New-device alerts start from the next sweep.' : ''
             }`,

@@ -12,7 +12,22 @@ export default defineConfig({
     viewport: { width: 1480, height: 920 },
     trace: 'off',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1480, height: 920 } } }],
+  projects: [
+    {
+      name: 'chromium',
+      use: {
+        ...devices['Desktop Chrome'],
+        viewport: { width: 1480, height: 920 },
+        locale: 'en-US',
+        // A time input reads typed digits as 12- or 24-hour time by the browser's own locale, which Chromium takes
+        // from the environment (Linux) or --lang (Windows) rather than from the locale option, so pin those too.
+        launchOptions: {
+          args: ['--lang=en-US'],
+          env: { ...process.env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', LANGUAGE: 'en_US' },
+        },
+      },
+    },
+  ],
   webServer: {
     command: 'pnpm exec vite preview --host 127.0.0.1 --port 4173 --strictPort',
     url: 'http://127.0.0.1:4173/index.html',
