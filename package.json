@@ -27,6 +27,7 @@
     "install:local": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1"
   },
   "devDependencies": {
+    "@electron/fuses": "1.8.0",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "1.63.0",
     "@tailwindcss/vite": "^4.1.4",

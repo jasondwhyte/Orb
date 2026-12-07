@@ -3,6 +3,7 @@ import { Activity, ArrowUpDown, Download, Pin, Radar, Route, Search, ShieldAlert
 import type { HostRecord, NetworkGroup, ProbeSample } from '@shared/types';
 import { compareIpAddresses, formatRttShort, statusColor } from '../utils/format';
 import { DeviceIcon } from '../components/DeviceIcon';
+import { runDeepScan } from '../components/inspector/deepScan';
 
 const SCOPE_COLORS = ['#22d3a7', '#38bdf8', '#a78bfa', '#f59e0b', '#fb7185', '#34d399'];
 
@@ -518,7 +519,7 @@ export const PulseMatrixView: React.FC<PulseMatrixViewProps> = ({
                           <Route className="w-3.5 h-3.5" />
                         </button>
                         <button
-                          onClick={() => void window.orb.deepScanHost(h.id)}
+                          onClick={() => void runDeepScan(h.id)}
                           title="Deep Port & TLS Scan"
                           className="p-1.5 rounded hover:bg-slate-500/20 text-amber-400/80 hover:text-amber-300 cursor-pointer"
                         >

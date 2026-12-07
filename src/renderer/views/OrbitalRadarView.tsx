@@ -12,6 +12,7 @@ import {
   type RadarFrame,
   type SpatialLayout,
 } from './radar/drawFrame';
+import { runDeepScan } from '../components/inspector/deepScan';
 
 interface OrbitalRadarViewProps {
   hostname: string;
@@ -546,7 +547,7 @@ export const OrbitalRadarView: React.FC<OrbitalRadarViewProps> = ({
             {
               label: 'Deep Port & TLS Scan',
               icon: <Radar className="w-3.5 h-3.5 text-amber-400" />,
-              fn: () => void window.orb.deepScanHost(contextMenu.host.id),
+              fn: () => void runDeepScan(contextMenu.host.id),
             },
             {
               label: 'Open SSH Terminal',

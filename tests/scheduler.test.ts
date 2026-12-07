@@ -14,6 +14,13 @@ describe('MonitorScheduler + alert rules (fake engine, fake clock)', () => {
     vi.useRealTimers();
   });
 
+  /** Alert on the first missed probe, the setting under which a stray late failure is most visible. */
+  function oneFailureAlerts() {
+    h.observatory.updateSettings({ offlineAfterFailures: 1 });
+    const rule = h.alerts.getRules().find((r) => r.condition === 'host_offline')!;
+    h.alerts.upsertRule({ ...rule, threshold: 1 });
+  }
+
   function addMonitoredHost(ip: string, intervalMs = 3000) {
     const net = h.observatory.addNetwork({ name: 'Home LAN', kind: 'local', cidr: '192.168.1.0/24' });
     const { host } = h.observatory.upsertHost(net.id, ip, { discoveredBy: ['manual'] });
@@ -157,5 +164,43 @@ describe('MonitorScheduler + alert rules (fake engine, fake clock)', () => {
     h.native.alive.add('192.168.1.50');
     await vi.advanceTimersByTimeAsync(10_000);
     expect(h.observatory.getHost(host.id)!.status).toBe('online');
+  });
+
+  it('drops a ping that was in flight when the network adapter went down', async () => {
+    oneFailureAlerts();
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24' })];
+    await h.observatory.initialize();
+    h.observatory.updateNetwork('net-wan', { enabled: false });
+    const net = h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    const { host } = h.observatory.upsertHost(net.id, '192.168.1.50', { discoveredBy: ['arp'] });
+    h.observatory.updateHost(host.id, { probe: { ...host.probe, intervalMs: 60_000 } });
+    h.native.alive.add('192.168.1.50');
+    h.scheduler.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.observatory.getHost(host.id)!.status).toBe('online');
+
+    // Hold the next ping in flight; the adapter drops before it times out.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const ping = h.native.pingBatch.bind(h.native);
+    let inFlight = false;
+    h.native.pingBatch = async (params) => {
+      inFlight = true;
+      await held;
+      return ping(params);
+    };
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(inFlight).toBe(true);
+
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24', status: 'Down' })];
+    h.native.alive.clear();
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(h.observatory.getHost(host.id)!.status).toBe('unknown');
+
+    release();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.observatory.getHost(host.id)!.status).toBe('unknown');
+    expect(h.observatory.getHost(host.id)!.stats.lost).toBe(0);
+    expect(h.eventsOfKind('host_down')).toHaveLength(0);
   });
 });

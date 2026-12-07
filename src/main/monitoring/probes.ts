@@ -35,11 +35,16 @@ export function probeTcpConnect(
     socket.on('timeout', () => done(false, 'TimedOut', null));
     socket.on('error', (err) => done(false, err.message.slice(0, 40) || 'Refused', null));
 
+    // A source address only works for a target of the same family: binding an IPv4 source to reach an
+    // IPv6 target (or the reverse) fails every time. Hostnames resolve in the source's family.
+    const sourceFamily = localAddress ? net.isIP(localAddress) : 0;
+    const targetFamily = net.isIP(host);
+    const bind = sourceFamily !== 0 && (targetFamily === 0 || targetFamily === sourceFamily);
     try {
       socket.connect({
         host,
         port,
-        localAddress: localAddress || undefined,
+        ...(bind ? { localAddress, family: sourceFamily } : {}),
       });
     } catch (err) {
       done(false, err instanceof Error ? err.message : 'ConnectError', null);

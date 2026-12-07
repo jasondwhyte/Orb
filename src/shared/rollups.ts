@@ -39,5 +39,8 @@ export function summarizeRollups(rollups: HourlyRollup[]): RollupSummary {
 /** Two decimals, rounded down, so a single lost probe never reads as 100%. */
 export function formatUptime(pct: number): string {
   if (pct >= 100) return '100%';
-  return `${(Math.floor(pct * 100) / 100).toFixed(2)}%`;
+  // Truncate to hundredths (never round up to 100%), allowing for float error: 57 of 100 is
+  // 56.99999999999999 in floating point and must still show 57.00%.
+  const hundredths = Math.min(9999, Math.floor(pct * 100 + 1e-7));
+  return `${(hundredths / 100).toFixed(2)}%`;
 }

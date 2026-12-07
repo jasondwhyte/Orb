@@ -151,6 +151,8 @@ export class OrbDatabase {
   private dbPath: string;
   private db: SqliteDbLike | null = null;
   private useSqlite = false;
+  /** When each host was deleted. Samples already queued for it when it went must not bring its history back. */
+  private deletedAt = new Map<string, number>();
   private jsonFallbackPath: string;
 
   constructor(dataDir: string) {
@@ -406,6 +408,10 @@ export class OrbDatabase {
 
   public deleteNetwork(id: string): void {
     if (this.useSqlite && this.db) {
+      const now = Date.now();
+      for (const row of this.db.prepare('SELECT id FROM hosts WHERE network_id = ?').all(id) as Array<{ id: string }>) {
+        this.deletedAt.set(row.id, now);
+      }
       this.db.prepare('DELETE FROM probe_samples WHERE host_id IN (SELECT id FROM hosts WHERE network_id = ?)').run(id);
       this.db.prepare('DELETE FROM probe_hourly WHERE host_id IN (SELECT id FROM hosts WHERE network_id = ?)').run(id);
       this.db.prepare('DELETE FROM networks WHERE id = ?').run(id);
@@ -454,6 +460,7 @@ export class OrbDatabase {
   }
 
   public deleteHost(id: string): void {
+    this.deletedAt.set(id, Date.now());
     if (this.useSqlite && this.db) {
       this.db.prepare('DELETE FROM hosts WHERE id = ?').run(id);
       this.db.prepare('DELETE FROM probe_samples WHERE host_id = ?').run(id);
@@ -466,6 +473,14 @@ export class OrbDatabase {
   }
 
   public appendSamples(batch: Array<{ hostId: string; sample: ProbeSample }>): void {
+    if (this.deletedAt.size > 0) {
+      // Drop samples taken before their host was deleted. A host re-created later under the same id
+      // (rediscovered at the same address) keeps the samples it takes from then on.
+      batch = batch.filter((item) => {
+        const gone = this.deletedAt.get(item.hostId);
+        return gone === undefined || item.sample.t > gone;
+      });
+    }
     if (!this.useSqlite || !this.db || batch.length === 0) return;
     try {
       const stmt = this.db.prepare(

@@ -1,21 +1,13 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Radar } from 'lucide-react';
 import type { HostRecord } from '@shared/types';
 import { fieldStyle, sectionStyle } from './shared';
+import { runDeepScan, useDeepScanRunning } from './deepScan';
 
 /** Open ports with their banners, HTTP titles and TLS certificates, plus the Deep Scan button. */
 export const PortsPanel: React.FC<{ host: HostRecord }> = ({ host }) => {
-  const [scanning, setScanning] = useState(false);
+  const scanning = useDeepScanRunning(host.id);
   const openPorts = host.ports.filter((p) => p.open);
-
-  const handleDeepScan = async () => {
-    setScanning(true);
-    try {
-      await window.orb.deepScanHost(host.id);
-    } finally {
-      setScanning(false);
-    }
-  };
 
   return (
     <div className="rounded-xl border p-3 space-y-2" style={sectionStyle}>
@@ -24,8 +16,9 @@ export const PortsPanel: React.FC<{ host: HostRecord }> = ({ host }) => {
           Open Ports & TLS ({openPorts.length})
         </span>
         <button
-          onClick={() => void handleDeepScan()}
-          disabled={scanning}
+          onClick={() => void runDeepScan(host.id)}
+          disabled={scanning || host.stale}
+          title={host.stale ? 'This address now belongs to another device, so there is nothing to scan for this record.' : undefined}
           className="px-2 py-1 rounded-md border text-[10.5px] font-medium flex items-center gap-1 hover:border-cyan-400/50 cursor-pointer disabled:opacity-60"
           style={fieldStyle}
         >

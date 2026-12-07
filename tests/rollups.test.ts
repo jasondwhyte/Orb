@@ -28,6 +28,30 @@ describe('hourly rollups', () => {
     for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
   });
 
+  it('does not bring back history from samples still queued when a host was deleted', () => {
+    vi.useFakeTimers({ now: T0 + 10_000, toFake: ['Date'] });
+    const { db } = open();
+    db.appendSamples([{ hostId: 'h1', sample: sample(T0 + 1_000, true) }]);
+    db.deleteHost('h1');
+    db.appendSamples([{ hostId: 'h1', sample: sample(T0 + 2_000, true) }]); // queued before the delete
+    expect(db.getHostRollups('h1', T0 - HOUR_MS)).toEqual([]);
+    expect(db.getHostHistory('h1', T0 - HOUR_MS)).toEqual([]);
+
+    // Rediscovered later under the same id: new samples count again.
+    db.appendSamples([{ hostId: 'h1', sample: sample(T0 + 20_000, true) }]);
+    expect(db.getHostRollups('h1', T0 - HOUR_MS)).toHaveLength(1);
+  });
+
+  it('does the same when the whole network is deleted', () => {
+    vi.useFakeTimers({ now: T0 + 10_000, toFake: ['Date'] });
+    const { db } = open();
+    db.saveNetwork({ id: 'n1' } as never);
+    db.saveHost({ id: 'n1::10.0.0.1', networkId: 'n1', ip: '10.0.0.1', recentSamples: [] } as never);
+    db.deleteNetwork('n1');
+    db.appendSamples([{ hostId: 'n1::10.0.0.1', sample: sample(T0 + 2_000, true) }]);
+    expect(db.getHostRollups('n1::10.0.0.1', T0 - HOUR_MS)).toEqual([]);
+  });
+
   it('summarises every probe into its hour, across batches', () => {
     const { db } = open();
     db.appendSamples([
@@ -106,6 +130,9 @@ describe('hourly rollups', () => {
     expect(formatUptime(s.uptimePct)).toBe('99.95%');
     expect(formatUptime((99_999 / 100_000) * 100)).toBe('99.99%'); // never rounds up to 100
     expect(formatUptime(100)).toBe('100%');
+    expect(formatUptime((57 / 100) * 100)).toBe('57.00%'); // 56.99999999999999 in floating point
+    expect(formatUptime((29 / 100) * 100)).toBe('29.00%');
+    expect(formatUptime(99.99999999999)).toBe('99.99%');
     expect(summarizeRollups([]).uptimePct).toBe(100);
   });
 });

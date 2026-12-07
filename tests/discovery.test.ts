@@ -127,6 +127,108 @@ describe('ObservatoryManager discovery', () => {
     expect(h.observatory.getHosts().filter((x) => x.networkId === net.id)).toHaveLength(1);
   });
 
+  it('keeps devices that share one MAC apart when only one of them is in the ARP cache', async () => {
+    const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.60.0/24' });
+    const shared = '11:22:33:44:55:66';
+    h.native.arpSweepHits = [40, 41, 42].map((n) => ({ ip: `192.168.60.${n}`, mac: shared }));
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    const byIp = () =>
+      Object.fromEntries(
+        h.observatory
+          .getHosts()
+          .filter((x) => x.networkId === net.id)
+          .map((x) => [x.ip, x]),
+      );
+    const before = byIp();
+
+    // Later only .42 is online, so the ARP cache (and a sweep) see one IP for the shared MAC.
+    h.native.arpTable = [{ ip: '192.168.60.42', mac: shared }];
+    expect(await h.observatory.reconcileFromArpCache()).toBe(0);
+    h.native.arpSweepHits = [{ ip: '192.168.60.42', mac: shared }];
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+
+    const after = byIp();
+    expect(Object.keys(after).sort()).toEqual(['192.168.60.40', '192.168.60.41', '192.168.60.42']);
+    for (const ip of Object.keys(before)) expect(after[ip].id).toBe(before[ip].id);
+    expect(Object.values(after).some((x) => x.stale)).toBe(false);
+    expect(h.eventsOfKind('ip_changed')).toHaveLength(0);
+  });
+
+  it('reports a MAC change at the gateway even when the new MAC is a known device', async () => {
+    const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.70.0/24' });
+    h.observatory.updateNetwork(net.id, { gatewayIp: '192.168.70.1' });
+    const { host: gw } = h.observatory.upsertHost(net.id, '192.168.70.1', { mac: 'AA:BB:CC:00:00:01', discoveredBy: ['arp'] });
+    const { host: d } = h.observatory.upsertHost(net.id, '192.168.70.60', { mac: 'AA:BB:CC:00:00:60', discoveredBy: ['arp'] });
+
+    // Device D starts answering for the gateway address (ARP spoofing).
+    h.native.arpSweepHits = [{ ip: '192.168.70.1', mac: 'AA:BB:CC:00:00:60' }];
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+
+    expect(h.eventsOfKind('mac_changed')).toHaveLength(1);
+    expect(h.observatory.getHost(gw.id)).toMatchObject({ ip: '192.168.70.1', mac: 'AA:BB:CC:00:00:60' });
+    expect(h.observatory.getHost(d.id)!.ip).toBe('192.168.70.60');
+    expect(h.eventsOfKind('ip_changed')).toHaveLength(0);
+  });
+
+  it('does not move a known device onto a monitor added by hand', async () => {
+    const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.71.0/24' });
+    const { host: nas } = h.observatory.upsertHost(net.id, '192.168.71.50', { mac: 'AA:BB:CC:00:00:50', discoveredBy: ['manual'] });
+    const { host: phone } = h.observatory.upsertHost(net.id, '192.168.71.70', { mac: 'AA:BB:CC:00:00:70', discoveredBy: ['arp'] });
+
+    // The phone's new lease is the NAS's old address.
+    h.native.arpSweepHits = [{ ip: '192.168.71.50', mac: 'AA:BB:CC:00:00:70' }];
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+
+    expect(h.observatory.getHost(phone.id)!.ip).toBe('192.168.71.70');
+    expect(h.observatory.getHost(nas.id)!.ip).toBe('192.168.71.50');
+    expect(h.eventsOfKind('mac_changed')).toHaveLength(1);
+  });
+
+  it('parks the other record when a device comes back to its old address', async () => {
+    const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.72.0/24' });
+    h.native.arpSweepHits = [{ ip: '192.168.72.10', mac: 'AA:AA:AA:00:00:0A' }];
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    const a = h.observatory.getHosts().find((x) => x.networkId === net.id)!;
+
+    // B takes .10 while A is away: A is parked.
+    h.native.arpSweepHits = [{ ip: '192.168.72.10', mac: 'BB:BB:BB:00:00:0B' }];
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    const b = h.observatory.getHosts().find((x) => x.networkId === net.id && x.id !== a.id)!;
+    expect(h.observatory.getHost(a.id)!.stale).toBe(true);
+
+    // B leaves and A returns to .10, seen only in the ARP cache (no sweep).
+    h.native.arpTable = [{ ip: '192.168.72.10', mac: 'AA:AA:AA:00:00:0A' }];
+    await h.observatory.reconcileFromArpCache();
+    expect(h.observatory.getHost(a.id)).toMatchObject({ ip: '192.168.72.10', stale: false });
+    expect(h.observatory.getHost(b.id)!.stale).toBe(true);
+
+    // And the same through a sweep: whoever is confirmed at the address owns it.
+    h.native.arpSweepHits = [{ ip: '192.168.72.10', mac: 'BB:BB:BB:00:00:0B' }];
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(h.observatory.getHost(b.id)!.stale).toBe(false);
+    expect(h.observatory.getHost(a.id)!.stale).toBe(true);
+  });
+
+  it('does not deep-scan a parked record, whose address now belongs to another device', async () => {
+    const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.73.0/24' });
+    h.native.arpSweepHits = [{ ip: '192.168.73.10', mac: 'AA:AA:AA:00:00:0A' }];
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    const a = h.observatory.getHosts().find((x) => x.networkId === net.id)!;
+    h.native.arpSweepHits = [{ ip: '192.168.73.10', mac: 'BB:BB:BB:00:00:0B' }];
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    const b = h.observatory.getHosts().find((x) => x.networkId === net.id && x.id !== a.id)!;
+    expect(h.observatory.getHost(a.id)!.stale).toBe(true);
+    const countBefore = h.observatory.getHosts().length;
+
+    await h.observatory.deepScanHost(a.id);
+
+    expect(h.observatory.getHost(b.id)!.mac).toBe('BB:BB:BB:00:00:0B');
+    expect(h.observatory.getHost(b.id)!.previousMacs ?? []).toEqual([]);
+    expect(h.observatory.getHosts()).toHaveLength(countBefore);
+  });
+
   it('follows DHCP changes from the ARP cache without sending traffic', async () => {
     const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.60.0/24' });
     const { host } = h.observatory.upsertHost(net.id, '192.168.60.50', { mac: 'AA:BB:CC:00:00:50', discoveredBy: ['arp'] });
@@ -169,6 +271,25 @@ describe('ObservatoryManager discovery', () => {
     expect(progress).toContain('Sweeping 769-1,022 of 1,022 addresses · 1 found');
   });
 
+  it('says a sweep stopped when Stop comes after every address was swept', async () => {
+    const net = h.observatory.addNetwork({ name: 'Lab', kind: 'local', cidr: '10.41.0.0/24' });
+    h.native.alive = new Set(['10.41.0.10']);
+    // The IPv6 neighbour read runs after the address loop, like name lookups and port checks.
+    const native = h.native as unknown as { neighbors: () => Promise<unknown[]> };
+    native.neighbors = async () => {
+      h.observatory.cancelScan(net.id);
+      return [];
+    };
+
+    const res = await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(res.cancelled).toBe(true);
+    const ev = h.eventsOfKind('scan_completed').at(-1)!;
+    expect(ev.title).toBe('Discovery stopped on Lab');
+    expect(ev.detail).toContain('Swept all 254 addresses');
+    // Every address was swept, so it still counts as the baseline.
+    expect(h.observatory.getNetworks().find((n) => n.id === net.id)!.lastScanAt).toBeDefined();
+  });
+
   it('stops a sweep between chunks and keeps what it found', async () => {
     const net = h.observatory.addNetwork({ name: 'Lab', kind: 'local', cidr: '10.40.0.0/22' });
     h.native.alive = new Set(['10.40.0.10', '10.40.1.20', '10.40.3.30']);
@@ -198,6 +319,45 @@ describe('ObservatoryManager discovery', () => {
     expect(full.cancelled).toBeUndefined();
     expect(h.eventsOfKind('host_discovered')).toHaveLength(0);
     expect(h.observatory.getHosts()).toHaveLength(3);
+  });
+
+  it('keeps an edit made while the sweep runs, and the network can be swept again afterwards', async () => {
+    const net = h.observatory.addNetwork({ name: 'Lab', kind: 'local', cidr: '10.41.0.0/24' });
+    h.native.alive = new Set(['10.41.0.10']);
+    h.native.afterPingBatch = () => {
+      h.native.afterPingBatch = null;
+      h.observatory.updateNetwork(net.id, { name: 'Lab bench', color: '#a78bfa' });
+    };
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+
+    const after = h.observatory.getNetworks().find((n) => n.id === net.id)!;
+    expect(after).toMatchObject({ name: 'Lab bench', color: '#a78bfa', scanStatus: 'idle' });
+    expect(after.lastScanAt).toBeDefined();
+    expect(h.db.loadNetworks().find((n) => n.id === net.id)).toMatchObject({ name: 'Lab bench', color: '#a78bfa' });
+    expect(h.eventsOfKind('scan_completed').at(-1)!.title).toBe('Baseline discovery complete on Lab bench');
+
+    // Not stuck "scanning": a second sweep runs.
+    const batchesBefore = h.native.pingBatchSizes.length;
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(h.native.pingBatchSizes.length).toBeGreaterThan(batchesBefore);
+  });
+
+  it('stops a sweep when its network is deleted, without bringing the network back', async () => {
+    const net = h.observatory.addNetwork({ name: 'Lab', kind: 'local', cidr: '10.42.0.0/22' });
+    h.native.alive = new Set(['10.42.0.10', '10.42.3.30']);
+    h.native.afterPingBatch = () => {
+      h.native.afterPingBatch = null;
+      h.observatory.deleteNetwork(net.id);
+    };
+    const res = await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+
+    expect(res.cancelled).toBe(true);
+    expect(h.native.pingBatchSizes).toHaveLength(1);
+    expect(h.observatory.getNetworks().some((n) => n.id === net.id)).toBe(false);
+    expect(h.db.loadNetworks().some((n) => n.id === net.id)).toBe(false);
+    expect(h.observatory.getHosts().filter((x) => x.networkId === net.id)).toHaveLength(0);
+    expect(h.db.loadHosts().filter((x) => x.networkId === net.id)).toHaveLength(0);
+    expect(h.eventsOfKind('scan_completed').filter((e) => e.networkId === net.id)).toHaveLength(0);
   });
 
   it('only stops a sweep that is running', () => {
@@ -314,6 +474,36 @@ describe('ObservatoryManager discovery', () => {
     await vi.waitFor(
       () => {
         expect(h.observatory.getNetworks().some((n) => n.cidr === '10.0.5.0/24')).toBe(true);
+      },
+      { timeout: 5000 },
+    );
+  });
+
+  it('picks up the first adapter when Orb started with no usable network', async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24', status: 'Down' })];
+    await h.observatory.initialize();
+    expect(h.observatory.getNetworks().some((n) => n.cidr === '192.168.1.0/24')).toBe(false);
+
+    // Wi-Fi connects after Orb started.
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24' })];
+    await h.observatory.refreshAdapters(true);
+    await vi.waitFor(
+      () => {
+        expect(h.observatory.getNetworks().some((n) => n.cidr === '192.168.1.0/24')).toBe(true);
+      },
+      { timeout: 5000 },
+    );
+  });
+
+  it('picks up adapters once the engine answers, when it was unavailable at startup', async () => {
+    h.native.failWith = 'Native engine not found';
+    await h.observatory.initialize();
+    h.native.failWith = null;
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24' })];
+    await h.observatory.refreshAdapters(true);
+    await vi.waitFor(
+      () => {
+        expect(h.observatory.getNetworks().some((n) => n.cidr === '192.168.1.0/24')).toBe(true);
       },
       { timeout: 5000 },
     );

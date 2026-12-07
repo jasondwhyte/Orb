@@ -55,7 +55,7 @@ jobs:
       - name: Package (unpacked)
         run: pnpm exec electron-builder --win --dir --publish never
       - name: Check Electron fuses
-        run: pnpm dlx @electron/fuses@1.8.0 read --app release/win-unpacked/Orb.exe
+        run: node scripts/check-fuses.mjs release/win-unpacked/Orb.exe
       - name: Smoke-launch packaged app
         shell: pwsh
         run: |

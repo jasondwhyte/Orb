@@ -111,6 +111,63 @@ test("switching devices with probe settings open shows the new device's values",
   expect(errors).toEqual([]);
 });
 
+test('a probe setting that gets clamped shows the value that was saved', async ({ page }) => {
+  const errors = await openApp(page);
+  await page.keyboard.press('2');
+  await page.getByText('Home Router').first().click();
+  const inspector = page.locator('aside').last();
+  await inspector.getByRole('button', { name: /Monitor Probe Configuration/ }).click();
+
+  const timeout = inspector.getByLabel('Timeout ms');
+  await timeout.fill('50');
+  await timeout.blur();
+  await expect(timeout).toHaveValue('200');
+  const slow = inspector.getByLabel(/Slow above/);
+  await slow.fill('0');
+  await slow.blur();
+  await expect(slow).toHaveValue('1');
+
+  const saved = (await calls(page)).filter(([n, [id]]) => n === 'updateHost' && id === 'net-lan::192.168.1.1');
+  expect(saved.map(([, [, patch]]) => patch)).toEqual([{ probe: expect.objectContaining({ timeoutMs: 200 }) }, { latencyThresholdMs: 1 }]);
+  expect(errors).toEqual([]);
+});
+
+test('Deep Scan stays running across device switches and runs once', async ({ page }) => {
+  const errors = await openApp(page);
+  // Hold the scan open, as a real one takes several seconds.
+  await page.evaluate(() => {
+    const w = window as unknown as { orb: Record<string, unknown>; __orbCalls: Array<[string, unknown[]]> };
+    w.orb.deepScanHost = (...args: unknown[]) => {
+      w.__orbCalls.push(['deepScanHost', args]);
+      return new Promise(() => {});
+    };
+  });
+  await page.keyboard.press('2');
+  await page.getByText('Home Router').first().click();
+  const inspector = page.locator('aside').last();
+  await inspector.getByRole('button', { name: 'Deep Scan' }).click();
+  await expect(inspector.getByRole('button', { name: 'Scanning…' })).toBeDisabled();
+
+  await page.getByText('device-2', { exact: true }).first().click();
+  await expect(inspector.getByRole('button', { name: 'Deep Scan' })).toBeEnabled();
+  await page.getByText('Home Router').first().click();
+  await expect(inspector.getByRole('button', { name: 'Scanning…' })).toBeDisabled();
+  expect((await calls(page)).filter(([n]) => n === 'deepScanHost')).toEqual([['deepScanHost', ['net-lan::192.168.1.1']]]);
+  expect(errors).toEqual([]);
+});
+
+test('Deep Scan is off for a record whose address now belongs to another device', async ({ page }) => {
+  const st = buildFixtureState();
+  st.hosts[3] = { ...st.hosts[3], stale: true };
+  const errors = await openApp(page, { state: { hosts: st.hosts } });
+  await page.keyboard.press('2');
+  await page.getByText('device-4', { exact: true }).first().click();
+  const inspector = page.locator('aside').last();
+  await expect(inspector.getByText(/Another device now uses 192.168.1.4/)).toBeVisible();
+  await expect(inspector.getByRole('button', { name: 'Deep Scan' })).toBeDisabled();
+  expect(errors).toEqual([]);
+});
+
 test('Path Radar keeps your inputs across tabs and shares the source adapter', async ({ page }) => {
   const errors = await openApp(page);
   await page.keyboard.press('4');
@@ -134,6 +191,19 @@ test('Path Radar keeps your inputs across tabs and shares the source adapter', a
 
   const mtu = (await calls(page)).filter(([n]) => n === 'runPathMtu');
   expect(mtu).toEqual([['runPathMtu', [{ target: '9.9.9.9', sourceIp: '192.168.1.50', maxMtu: 1500 }]]]);
+  expect(errors).toEqual([]);
+});
+
+test('typing a quiet-hours time saves that time, once', async ({ page }) => {
+  const errors = await openApp(page);
+  await page.keyboard.press('6');
+  const start = page.getByLabel('Quiet hours start');
+  await expect(start).toHaveValue('22:00');
+  await start.focus(); // lands on the hour; the AM/PM part stays PM
+  await page.keyboard.type('1145');
+  await start.blur();
+  const saved = (await calls(page)).filter(([n]) => n === 'updateSettings');
+  expect(saved).toEqual([['updateSettings', [{ quietHours: expect.objectContaining({ start: '23:45', end: '07:00' }) }]]]);
   expect(errors).toEqual([]);
 });
 

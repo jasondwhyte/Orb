@@ -116,10 +116,13 @@ export class ObservatoryManager {
   private nicPollTimer: NodeJS.Timeout | null = null;
   private arpReconcileTimer: NodeJS.Timeout | null = null;
   private adapterSignature = '';
+  /** True once the engine has answered an adapter read; an empty signature alone can't tell "not read yet" from "no usable adapter". */
+  private adaptersRead = false;
   private initialized = false;
   private syncing = false;
   private limitWarned = new Set<string>();
   private cancelRequested = new Set<string>();
+  private deepScans = new Map<string, Promise<HostRecord | null>>();
 
   private onStateMutated: (reason: string) => void;
   private onScanProgress: (network: NetworkGroup) => void;
@@ -268,10 +271,12 @@ export class ObservatoryManager {
         .map((n) => `${n.id}=${usableIpv4(n)!.cidr}`)
         .sort()
         .join('|');
-      if (signature !== this.adapterSignature) {
-        const firstRead = this.adapterSignature === '';
+      const firstRead = !this.adaptersRead;
+      this.adaptersRead = true;
+      if (signature !== this.adapterSignature || firstRead) {
         this.adapterSignature = signature;
-        if (this.initialized && !firstRead && !this.syncing) {
+        // initialize() syncs after its own first read, so only later reads trigger a sync here.
+        if (this.initialized && !this.syncing) {
           void this.syncSystemNetworks();
         }
       }
@@ -525,7 +530,9 @@ export class ObservatoryManager {
       const net = this.findNetworkForIp(row.ip);
       if (!net) continue;
       const known = this.findHost(net.id, row.ip, mac, true);
-      if (!known || known.ip === row.ip || known.mac?.toUpperCase() !== mac) continue;
+      if (!known || known.mac?.toUpperCase() !== mac) continue;
+      // Already right, unless the record was parked and its device is back at its own address.
+      if (known.ip === row.ip && !known.stale) continue;
       this.upsertHost(net.id, row.ip, { mac }, { matchByMac: true });
       moved++;
     }
@@ -636,8 +643,11 @@ export class ObservatoryManager {
   }
 
   public updateNetwork(id: string, patch: Partial<NetworkGroup>): NetworkGroup | null {
-    const existing = this.networks.get(id);
-    if (!existing) return null;
+    const current = this.networks.get(id);
+    if (!current) return null;
+    // A sweep in progress holds this same record and saves it when it finishes, so the edit is applied
+    // to it in place (below) rather than to a copy the sweep would never see.
+    const existing: NetworkGroup = { ...current };
 
     // System-managed networks (Windows NICs, Tailscale, WAN) only allow label/color/schedule/active edits.
     const effectivePatch: Partial<NetworkGroup> = existing.isSystemManaged
@@ -649,7 +659,14 @@ export class ObservatoryManager {
         }
       : patch;
 
-    const updated: NetworkGroup = { ...existing, ...effectivePatch, id };
+    const updated: NetworkGroup = {
+      ...existing,
+      ...effectivePatch,
+      id,
+      scanStatus: current.scanStatus,
+      scanProgress: current.scanProgress,
+      scanStage: current.scanStage,
+    };
 
     if (!existing.isSystemManaged) {
       const hasTargets = Boolean(updated.customTargets && updated.customTargets.length > 0);
@@ -667,8 +684,8 @@ export class ObservatoryManager {
       this.limitWarned.delete(id);
     }
 
-    this.networks.set(id, updated);
-    this.db.saveNetwork(updated);
+    Object.assign(current, updated);
+    this.db.saveNetwork(current);
 
     if (!existing.isSystemManaged) {
       // Propagate source NIC changes to hosts that inherited the network's previous source IP.
@@ -709,12 +726,13 @@ export class ObservatoryManager {
 
     this.rebuildAutoScanTimers();
     this.onStateMutated('networks');
-    return updated;
+    return current;
   }
 
   public deleteNetwork(id: string): boolean {
     const existing = this.networks.get(id);
     if (!existing) return false;
+    if (existing.scanStatus === 'scanning') this.cancelRequested.add(id);
     this.networks.delete(id);
     for (const [hid, h] of this.hosts) {
       if (h.networkId === id) {
@@ -741,19 +759,23 @@ export class ObservatoryManager {
     const net = this.networks.get(networkId);
     const upperMac = mac?.toUpperCase();
     const inNet = Array.from(this.hosts.values()).filter((h) => h.networkId === networkId);
+    const atIp = inNet.filter((h) => h.ip === cleanIp && !h.stale);
+    // An address with IP identity keeps its record whatever MAC answers there: a different MAC is a
+    // MAC change to report, never another known device moving in over it.
+    const ipIdentity = atIp.find((h) => this.hasIpIdentity(h, net));
 
-    if (matchByMac && upperMac) {
-      const byMac = inNet.find((h) => h.mac?.toUpperCase() === upperMac && !this.hasIpIdentity(h, net));
-      if (byMac) return byMac;
+    if (matchByMac && upperMac && !ipIdentity) {
+      const byMac = inNet.filter((h) => h.mac?.toUpperCase() === upperMac && !this.hasIpIdentity(h, net));
+      // Only a MAC that belongs to exactly one record identifies a device. Several records with one MAC
+      // (devices behind a Wi-Fi extender doing MAC NAT) are told apart by IP instead.
+      if (byMac.length === 1) return byMac[0];
     }
 
-    const atIp = inNet.filter((h) => h.ip === cleanIp && !h.stale);
     if (atIp.length === 0) return undefined;
     const exact = atIp.find((h) => !upperMac || !h.mac || h.mac.toUpperCase() === upperMac);
     if (exact) return exact;
     // Only a different MAC is at this IP. For IP-identity hosts that is a MAC change on the same
     // record; for discovered hosts (with MAC matching on) it is a different device.
-    const ipIdentity = atIp.find((h) => this.hasIpIdentity(h, net));
     if (ipIdentity) return ipIdentity;
     return matchByMac ? undefined : atIp[0];
   }
@@ -826,10 +848,13 @@ export class ObservatoryManager {
       return { host, isNew: true };
     }
 
+    // This device is confirmed at this address, so any other record still claiming it is stale. That
+    // includes a device returning to its old address after someone else held it for a while.
+    if (patch.mac || existing.ip !== cleanIp) this.markStaleAt(networkId, cleanIp, existing.id);
+
     let ipChanged: { oldIp: string; newIp: string } | undefined;
     if (existing.ip !== cleanIp) {
       ipChanged = { oldIp: existing.ip, newIp: cleanIp };
-      this.markStaleAt(networkId, cleanIp, existing.id);
       existing.previousIps = Array.from(new Set([...(existing.previousIps || []), existing.ip])).slice(-10);
       // Failures counted against the old address say nothing about the device.
       existing.stats.consecutiveFailures = 0;
@@ -972,9 +997,21 @@ export class ObservatoryManager {
     return true;
   }
 
-  public async deepScanHost(hostId: string, customPorts?: number[]): Promise<HostRecord | null> {
+  /** Deep-scan one device. A second request while one is running joins it instead of scanning the device again. */
+  public deepScanHost(hostId: string, customPorts?: number[]): Promise<HostRecord | null> {
+    const running = this.deepScans.get(hostId);
+    if (running) return running;
+    const run = this.deepScanHostOnce(hostId, customPorts).finally(() => this.deepScans.delete(hostId));
+    this.deepScans.set(hostId, run);
+    return run;
+  }
+
+  private async deepScanHostOnce(hostId: string, customPorts?: number[]): Promise<HostRecord | null> {
     const host = this.hosts.get(hostId);
     if (!host) return null;
+    // A stale record's address belongs to another device now: scanning it would probe that device
+    // and write its ports onto this record.
+    if (host.stale) return host;
     const portsToScan = customPorts && customPorts.length > 0 ? customPorts : PORT_PRESETS.infra;
 
     const [openPorts, rdns, nb] = await Promise.all([
@@ -1044,6 +1081,11 @@ export class ObservatoryManager {
 
     this.cancelRequested.delete(net.id);
     const isCancelled = () => this.cancelRequested.has(net.id);
+    // Deleting the network mid-sweep stops it; without this check the sweep would save the network
+    // back and add its devices to a network that no longer exists.
+    const ensureNotDeleted = () => {
+      if (this.networks.get(net.id) !== net) throw new Error(`${net.name} was deleted during the sweep`);
+    };
     const setProgress = (progress: number, stage: string) => {
       net.scanStatus = progress >= 100 ? 'idle' : 'scanning';
       net.scanProgress = progress;
@@ -1080,6 +1122,7 @@ export class ObservatoryManager {
         const ts = await discoverTailscalePeers();
         this.tailscaleAvailable = ts.available;
         this.tailscaleError = ts.error;
+        ensureNotDeleted();
 
         if (ts.available && ts.tailnetName && net.name === 'Tailscale Mesh') {
           net.name = `Tailscale (${ts.tailnetName})`;
@@ -1112,12 +1155,13 @@ export class ObservatoryManager {
               concurrency: 32,
             })
           : [];
+        ensureNotDeleted();
         const pingMap = new Map(pings.map((p) => [p.target, p]));
 
         let newCount = 0;
         for (const peer of ts.peers) {
           const ping = pingMap.get(peer.ipv4);
-          const existingHost = this.hosts.get(`${net.id}::${peer.ipv4}`);
+          const existingHost = this.findHost(net.id, peer.ipv4);
           const cls = inferDeviceClass({ ip: peer.ipv4, tailscaleOs: peer.os, hostname: peer.hostname });
           const res = this.upsertHost(net.id, peer.ipv4, {
             hostname: peer.dnsName || peer.hostname,
@@ -1161,6 +1205,7 @@ export class ObservatoryManager {
         const icmpTargets = wanHosts.map((h) => h.ip);
         if (icmpTargets.length > 0) {
           const pings = await this.native.pingBatch({ targets: icmpTargets, timeoutMs: 1200, concurrency: 16 });
+          ensureNotDeleted();
           for (const p of pings) {
             if (p.alive) {
               const rec = touch(p.target, 'icmp');
@@ -1346,6 +1391,7 @@ export class ObservatoryManager {
       }
 
       // Merge all discovered hosts into inventory & fire discovery alerts
+      ensureNotDeleted();
       let newCount = 0;
       const identifiable =
         net.kind === 'local' || net.kind === 'virtual' || net.kind === 'custom'
@@ -1422,6 +1468,7 @@ export class ObservatoryManager {
 
       // The sweep just refreshed the neighbour cache, so pick up IPv6 addresses for what it found.
       if (net.kind === 'local' || net.kind === 'virtual') await this.attachIpv6Neighbors();
+      ensureNotDeleted();
 
       // A stopped baseline stays a baseline: the next full sweep is still silent about "new" devices.
       if (!(cancelled && isBaselineScan)) net.lastScanAt = Date.now();
@@ -1440,14 +1487,23 @@ export class ObservatoryManager {
         return { foundCount: foundIps.size, newCount, limitedNote, cancelled: true };
       }
 
+      // Stop pressed after every address was swept, during name lookups or port checks. The sweep itself
+      // is complete (and counts as the baseline), but the run didn't finish, so say it stopped.
+      const stoppedLate = isCancelled();
       this.alerts.emitEvent({
         severity: 'info',
         kind: 'scan_completed',
         networkId: net.id,
-        title: isBaselineScan ? `Baseline discovery complete on ${net.name}` : `Discovery complete on ${net.name}`,
-        detail: `Found ${foundIps.size} active device(s) (${newCount} new) across ${isWatchlist ? `${targetIps.length} targets` : scanCidr}${
-          isBaselineScan && newCount > 0 ? '. New-device alerts start from the next sweep.' : ''
-        }`,
+        title: stoppedLate
+          ? `Discovery stopped on ${net.name}`
+          : isBaselineScan
+            ? `Baseline discovery complete on ${net.name}`
+            : `Discovery complete on ${net.name}`,
+        detail: stoppedLate
+          ? `Swept all ${targetIps.length.toLocaleString('en-US')} addresses and kept ${foundIps.size} device(s) (${newCount} new), but stopped before name lookups and port checks finished.`
+          : `Found ${foundIps.size} active device(s) (${newCount} new) across ${isWatchlist ? `${targetIps.length} targets` : scanCidr}${
+              isBaselineScan && newCount > 0 ? '. New-device alerts start from the next sweep.' : ''
+            }`,
       });
 
       if (limitedNote && !this.limitWarned.has(net.id)) {
@@ -1462,7 +1518,7 @@ export class ObservatoryManager {
       }
 
       this.onStateMutated('hosts');
-      return { foundCount: foundIps.size, newCount, limitedNote };
+      return { foundCount: foundIps.size, newCount, limitedNote, ...(stoppedLate ? { cancelled: true } : {}) };
     } catch (err) {
       net.scanStatus = 'idle';
       net.scanProgress = 0;

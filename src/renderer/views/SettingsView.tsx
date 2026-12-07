@@ -18,6 +18,29 @@ const THEMES: Array<{ id: ThemeId; name: string; preview: [string, string, strin
   { id: 'daylight', name: 'Daylight Instrument', preview: ['#f1f5f9', '#059669', '#0284c7'] },
 ];
 
+/**
+ * A time box that keeps what you type and saves when you leave it or press Enter. Saving on every keystroke
+ * would round-trip through the main process and reset the box mid-entry, so typing 1145 could save 17:00.
+ * It remounts when the stored value changes, so a change saved elsewhere shows up.
+ */
+const TimeField: React.FC<{ label: string; value: string; onCommit: (value: string) => void }> = ({ label, value, onCommit }) => {
+  const commit = (el: HTMLInputElement) => {
+    if (el.value && el.value !== value) onCommit(el.value);
+  };
+  return (
+    <input
+      key={value}
+      type="time"
+      aria-label={label}
+      defaultValue={value}
+      onBlur={(e) => commit(e.currentTarget)}
+      onKeyDown={(e) => e.key === 'Enter' && commit(e.currentTarget)}
+      className="h-8 px-2 rounded-lg border font-mono-tabular"
+      style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+    />
+  );
+};
+
 export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, osVersion }) => {
   const [storage, setStorage] = useState<{ engine: string; dbPath: string; sizeBytes: number; sampleCount: number } | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -300,22 +323,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, version, o
               <span>Quiet hours</span>
             </label>
             <span style={{ color: 'var(--orb-text-muted)' }}>from</span>
-            <input
-              type="time"
-              aria-label="Quiet hours start"
+            <TimeField
+              label="Quiet hours start"
               value={settings.quietHours.start}
-              onChange={(e) => e.target.value && patch({ quietHours: { ...settings.quietHours, start: e.target.value } })}
-              className="h-8 px-2 rounded-lg border font-mono-tabular"
-              style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+              onCommit={(start) => patch({ quietHours: { ...settings.quietHours, start } })}
             />
             <span style={{ color: 'var(--orb-text-muted)' }}>to</span>
-            <input
-              type="time"
-              aria-label="Quiet hours end"
+            <TimeField
+              label="Quiet hours end"
               value={settings.quietHours.end}
-              onChange={(e) => e.target.value && patch({ quietHours: { ...settings.quietHours, end: e.target.value } })}
-              className="h-8 px-2 rounded-lg border font-mono-tabular"
-              style={{ backgroundColor: 'var(--orb-surface)', borderColor: 'var(--orb-border)' }}
+              onCommit={(end) => patch({ quietHours: { ...settings.quietHours, end } })}
             />
             <label className="flex items-center gap-2 cursor-pointer">
               <input

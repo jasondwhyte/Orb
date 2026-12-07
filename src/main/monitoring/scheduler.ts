@@ -185,9 +185,8 @@ export class MonitorScheduler {
 
       const byId = new Map(results.map((r) => [r.id || r.target, r]));
       for (const spec of specs) {
-        // The host may have been deleted, moved to a new IP or gone stale while the batch ran.
-        const h = this.observatory.getHost(spec.id);
-        if (!h || h.ip !== spec.target || h.stale) continue;
+        const h = this.stillMonitored(spec.id, spec.target);
+        if (!h) continue;
         const res = byId.get(h.id);
         const sample: ProbeSample = {
           t: Date.now(),
@@ -244,13 +243,27 @@ export class MonitorScheduler {
         };
       }
 
-      const current = this.observatory.getHost(host.id);
-      if (current && current.ip === probedIp && !current.stale) this.recordSample(current, sample, null);
+      const current = this.stillMonitored(host.id, probedIp);
+      if (current) this.recordSample(current, sample, null);
     } catch {
       // ignore
     } finally {
       this.inFlight.delete(host.id);
     }
+  }
+
+  /**
+   * The host a finished probe should be recorded against, or undefined when the result no longer counts:
+   * while the probe ran, the host may have been deleted, moved to a new IP, gone stale, had monitoring
+   * turned off, or lost its network (adapter down, network disabled). A late failure from a network that
+   * just dropped would otherwise replace the parked "unknown" status and raise a false outage alert.
+   */
+  private stillMonitored(hostId: string, probedIp: string): HostRecord | undefined {
+    const host = this.observatory.getHost(hostId);
+    if (!host || host.ip !== probedIp || host.stale || !host.monitoringEnabled) return undefined;
+    const net = this.observatory.getNetworks().find((n) => n.id === host.networkId);
+    if (!net || !net.enabled || !this.observatory.isNetworkReachable(net)) return undefined;
+    return host;
   }
 
   private recordSample(host: HostRecord, sample: ProbeSample, responderTtl: number | null): void {

@@ -6,7 +6,9 @@ const inputClass = 'w-full h-8 px-2 rounded border text-xs font-mono-tabular';
 
 /**
  * A labelled text or number field that saves on blur. The input is remounted whenever the host or the stored value
- * changes, so switching devices never leaves the previous device's value in the box, and a clamped value shows up.
+ * changes, so switching devices never leaves the previous device's value in the box. onCommit returns the value it
+ * saved, which the box then shows: a clamped entry that leaves the stored value unchanged (0 for a 1000 ms timeout)
+ * causes no remount, so without this the box would keep showing a number that was never saved.
  */
 const CommitField: React.FC<{
   label: React.ReactNode;
@@ -14,7 +16,7 @@ const CommitField: React.FC<{
   className?: string;
   resetKey: string;
   value: string | number | undefined;
-  onCommit: (raw: string) => void;
+  onCommit: (raw: string) => string | number;
   type?: 'number' | 'text';
   min?: number;
   max?: number;
@@ -32,7 +34,9 @@ const CommitField: React.FC<{
         id={id}
         type={type}
         defaultValue={value ?? ''}
-        onBlur={(e) => onCommit(e.target.value)}
+        onBlur={(e) => {
+          e.target.value = String(onCommit(e.target.value));
+        }}
         className={inputClass}
         style={fieldStyle}
         {...rest}
@@ -54,6 +58,14 @@ export const ProbeConfigPanel: React.FC<ProbeConfigPanelProps> = ({ host, adapte
   const ids = useId();
   const probe = host.probe;
   const setProbe = (patch: Partial<ProbeConfig>) => void window.orb.updateHost(host.id, { probe: { ...probe, ...patch } });
+  /** Save one probe field and return the value saved, for the box to show. */
+  const commitProbe = <K extends 'intervalMs' | 'timeoutMs' | 'payloadSize' | 'ttl' | 'tcpPort' | 'httpUrl'>(
+    field: K,
+    value: NonNullable<ProbeConfig[K]>,
+  ) => {
+    setProbe({ [field]: value } as Partial<ProbeConfig>);
+    return value;
+  };
   const k = (field: string, v: unknown) => `${host.id}-${field}-${String(v ?? '')}`;
 
   const activeIps = adapters
@@ -97,7 +109,7 @@ export const ProbeConfigPanel: React.FC<ProbeConfigPanelProps> = ({ host, adapte
               max={60000}
               step={250}
               value={probe.intervalMs}
-              onCommit={(v) => setProbe({ intervalMs: Math.max(250, Number(v) || 3000) })}
+              onCommit={(v) => commitProbe('intervalMs', Math.max(250, Number(v) || 3000))}
             />
             <CommitField
               label={<>Slow above (ms){defaultSlowMs ? ` · default ${defaultSlowMs}` : ''}</>}
@@ -110,7 +122,9 @@ export const ProbeConfigPanel: React.FC<ProbeConfigPanelProps> = ({ host, adapte
               value={host.latencyThresholdMs}
               onCommit={(raw) => {
                 const v = raw.trim();
-                void window.orb.updateHost(host.id, { latencyThresholdMs: v === '' ? null : Math.max(1, Math.round(Number(v))) });
+                const threshold = v === '' ? null : Math.max(1, Math.round(Number(v)));
+                void window.orb.updateHost(host.id, { latencyThresholdMs: threshold });
+                return threshold ?? '';
               }}
             />
           </div>
@@ -120,19 +134,19 @@ export const ProbeConfigPanel: React.FC<ProbeConfigPanelProps> = ({ host, adapte
               label="Timeout ms"
               resetKey={k('timeout', probe.timeoutMs)}
               value={probe.timeoutMs}
-              onCommit={(v) => setProbe({ timeoutMs: Math.max(200, Number(v) || 1000) })}
+              onCommit={(v) => commitProbe('timeoutMs', Math.max(200, Number(v) || 1000))}
             />
             <CommitField
               label="Payload B"
               resetKey={k('payload', probe.payloadSize)}
               value={probe.payloadSize}
-              onCommit={(v) => setProbe({ payloadSize: Math.max(0, Number(v) || 32) })}
+              onCommit={(v) => commitProbe('payloadSize', Math.max(0, Number(v) || 32))}
             />
             <CommitField
               label="TTL"
               resetKey={k('ttl', probe.ttl)}
               value={probe.ttl}
-              onCommit={(v) => setProbe({ ttl: Math.max(1, Math.min(255, Number(v) || 128)) })}
+              onCommit={(v) => commitProbe('ttl', Math.max(1, Math.min(255, Number(v) || 128)))}
             />
           </div>
 
@@ -141,7 +155,7 @@ export const ProbeConfigPanel: React.FC<ProbeConfigPanelProps> = ({ host, adapte
               label="TCP Port"
               resetKey={k('tcpPort', probe.tcpPort)}
               value={probe.tcpPort || 443}
-              onCommit={(v) => setProbe({ tcpPort: Number(v) || 443 })}
+              onCommit={(v) => commitProbe('tcpPort', Number(v) || 443)}
             />
           )}
 
@@ -151,7 +165,7 @@ export const ProbeConfigPanel: React.FC<ProbeConfigPanelProps> = ({ host, adapte
               type="text"
               resetKey={k('httpUrl', probe.httpUrl)}
               value={probe.httpUrl || `https://${host.ip}`}
-              onCommit={(v) => setProbe({ httpUrl: v })}
+              onCommit={(v) => commitProbe('httpUrl', v)}
             />
           )}
 
