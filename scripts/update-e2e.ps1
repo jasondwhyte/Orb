@@ -64,7 +64,9 @@ function Build-Installer([string]$version, [string]$publicKey) {
 function Start-App {
   $install = Get-Install
   if (-not $install) { throw "$product is not installed" }
-  $exe = Join-Path $install.InstallLocation "$product.exe"
+  # The uninstall entry names the uninstaller, which sits next to the app.
+  if ($install.UninstallString -notmatch '^"([^"]+)"') { throw "Can't read the install folder from '$($install.UninstallString)'" }
+  $exe = Join-Path (Split-Path -Parent $Matches[1]) "$product.exe"
   if (-not (Test-Path $exe)) { throw "No $exe" }
   Start-Process -FilePath $exe
 }
