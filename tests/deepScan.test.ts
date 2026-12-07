@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHarness, OFFLINE_DISCOVERY, type Harness } from './helpers/harness';
 import { scanHostPorts } from '../src/main/discovery/ports';
+import { reverseDnsLookup } from '../src/main/discovery/netbios';
 
 vi.mock('../src/main/discovery/ports', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/main/discovery/ports')>()),
@@ -78,6 +79,25 @@ describe('Deep Scan', () => {
     expect(h.db.loadHosts().filter((x) => x.networkId === net.id)).toHaveLength(0);
   });
 
+  it("does not write the old address's results onto a device that DHCP moved during the scan", async () => {
+    const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.79.0/24' });
+    h.native.arpSweepHits = [{ ip: '192.168.79.10', mac: 'AA:AA:AA:00:00:79' }];
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    const a = h.observatory.getHosts().find((x) => x.networkId === net.id)!;
+
+    const finish = holdScan();
+    const scan = h.observatory.deepScanHost(a.id);
+    expect(scanHostPorts).toHaveBeenCalledWith('192.168.79.10', expect.anything(), expect.anything());
+    h.native.arpTable = [{ ip: '192.168.79.11', mac: 'AA:AA:AA:00:00:79' }];
+    await h.observatory.reconcileFromArpCache();
+    expect(h.observatory.getHost(a.id)!.ip).toBe('192.168.79.11');
+    finish();
+    await scan;
+
+    expect(h.observatory.getHost(a.id)!.ports).toEqual([]);
+    expect(h.observatory.getHosts().filter((x) => x.networkId === net.id)).toHaveLength(1);
+  });
+
   it("does not write a parked record's scan onto the device that took its address", async () => {
     const net = h.observatory.addNetwork({ name: 'LAN', kind: 'local', cidr: '192.168.78.0/24' });
     h.native.arpSweepHits = [{ ip: '192.168.78.10', mac: 'AA:AA:AA:00:00:0A' }];
@@ -98,5 +118,34 @@ describe('Deep Scan', () => {
     expect(b.previousMacs ?? []).toEqual([]);
     expect(b.ports).toEqual([]);
     expect(h.observatory.getHost(a.id)!.ports).toEqual([]);
+  });
+});
+
+describe('Watchlist sweep with name lookups and port checks on', () => {
+  let h: Harness;
+
+  beforeEach(() => {
+    h = createHarness();
+  });
+
+  afterEach(() => {
+    h.close();
+    vi.mocked(scanHostPorts).mockReset();
+  });
+
+  it('only looks up and port-checks its own targets, not every device in the ARP cache', async () => {
+    const net = h.observatory.addNetwork({ name: 'Watchlist', kind: 'custom', cidr: '1 targets', customTargets: ['10.64.0.1'] });
+    h.native.alive = new Set(['10.64.0.1']);
+    h.native.arpTable = [
+      { ip: '192.168.1.20', mac: 'AA:BB:CC:00:00:20' },
+      { ip: '192.168.1.21', mac: 'AA:BB:CC:00:00:21' },
+    ];
+    vi.mocked(scanHostPorts).mockResolvedValue([]);
+    vi.mocked(reverseDnsLookup).mockClear();
+
+    const res = await h.observatory.scanNetwork(net.id, { ...OFFLINE_DISCOVERY, usePortScan: true, useReverseDns: true });
+    expect(res.foundCount).toBe(1);
+    expect(vi.mocked(scanHostPorts).mock.calls.map(([ip]) => ip)).toEqual(['10.64.0.1']);
+    expect(vi.mocked(reverseDnsLookup).mock.calls.map(([ip]) => ip)).toEqual(['10.64.0.1']);
   });
 });

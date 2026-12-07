@@ -387,6 +387,78 @@ describe('ObservatoryManager discovery', () => {
     expect(h.native.pingBatchSizes.length).toBeGreaterThan(batchesBefore);
   });
 
+  it('does not bring back a watchlist target removed while the sweep runs', async () => {
+    const net = h.observatory.addNetwork({
+      name: 'Watchlist',
+      kind: 'custom',
+      cidr: '2 targets',
+      customTargets: ['10.60.0.1', '10.60.0.2'],
+    });
+    h.native.alive = new Set(['10.60.0.1', '10.60.0.2']);
+    h.native.afterPingBatch = () => {
+      h.native.afterPingBatch = null;
+      h.observatory.updateNetwork(net.id, { customTargets: ['10.60.0.1'] });
+    };
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(
+      h.observatory
+        .getHosts()
+        .filter((x) => x.networkId === net.id)
+        .map((x) => x.ip),
+    ).toEqual(['10.60.0.1']);
+    expect(h.db.loadHosts().filter((x) => x.networkId === net.id)).toHaveLength(1);
+  });
+
+  it('does not add devices from the old range when the range is changed while the sweep runs', async () => {
+    const net = h.observatory.addNetwork({ name: 'Lab', kind: 'custom', cidr: '10.61.0.0/24' });
+    h.native.alive = new Set(['10.61.0.5']);
+    h.native.afterPingBatch = () => {
+      h.native.afterPingBatch = null;
+      h.observatory.updateNetwork(net.id, { cidr: '10.62.0.0/24' });
+    };
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(h.observatory.getHosts().filter((x) => x.networkId === net.id)).toEqual([]);
+  });
+
+  it('still finds devices on an adapter network after the adapter moved to another subnet', async () => {
+    // Hyper-V / WSL switches get a new /20 at each reboot but keep their adapter id.
+    h.native.interfaces = [makeAdapter({ address: '172.29.120.5', cidr: '172.29.112.0/20' })];
+    await h.observatory.initialize();
+    const net = h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    h.native.interfaces = [makeAdapter({ address: '172.25.48.1', cidr: '172.25.48.0/20' })];
+    await h.observatory.refreshAdapters(true);
+    await vi.waitFor(() => expect(h.observatory.getNetworks().find((n) => n.id === net.id)!.sourceIp).toBe('172.25.48.1'));
+
+    h.native.alive = new Set(['172.25.48.10', '172.25.48.11']);
+    const res = await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(res.foundCount).toBe(2);
+    expect(
+      h.observatory
+        .getHosts()
+        .filter((x) => x.networkId === net.id)
+        .map((x) => x.ip)
+        .sort(),
+    ).toEqual(['172.25.48.10', '172.25.48.11']);
+  });
+
+  it("keeps a watchlist sweep to the watchlist's own targets", async () => {
+    const net = h.observatory.addNetwork({
+      name: 'Watchlist',
+      kind: 'custom',
+      cidr: '1 targets',
+      customTargets: ['10.63.0.1'],
+    });
+    h.native.alive = new Set(['10.63.0.1']);
+    h.native.arpTable = [{ ip: '192.168.1.20', mac: 'AA:BB:CC:00:00:20' }];
+    await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(
+      h.observatory
+        .getHosts()
+        .filter((x) => x.networkId === net.id)
+        .map((x) => x.ip),
+    ).toEqual(['10.63.0.1']);
+  });
+
   it('stops a sweep when its network is deleted, without bringing the network back', async () => {
     const net = h.observatory.addNetwork({ name: 'Lab', kind: 'local', cidr: '10.42.0.0/22' });
     h.native.alive = new Set(['10.42.0.10', '10.42.3.30']);

@@ -1035,17 +1035,19 @@ export class ObservatoryManager {
     // and write its ports onto this record.
     if (host.stale) return host;
     const portsToScan = customPorts && customPorts.length > 0 ? customPorts : PORT_PRESETS.infra;
+    // The record is updated in place (DHCP moves change its ip), so keep the address that was actually scanned.
+    const scannedIp = host.ip;
 
     const [openPorts, rdns, nb] = await Promise.all([
-      scanHostPorts(host.ip, portsToScan, { timeoutMs: 480, inspectHttp: true, concurrency: 16 }),
-      reverseDnsLookup(host.ip, 900),
-      probeNetbios(host.ip, 500),
+      scanHostPorts(scannedIp, portsToScan, { timeoutMs: 480, inspectHttp: true, concurrency: 16 }),
+      reverseDnsLookup(scannedIp, 900),
+      probeNetbios(scannedIp, 500),
     ]);
 
     // While the scan ran, the device may have been deleted (or its network), moved to a new address, or parked
     // because another device took this one. The results describe whatever answers at the old address now.
     const current = this.hosts.get(hostId);
-    if (!current || current.stale || current.ip !== host.ip) return current ?? null;
+    if (!current || current.stale || current.ip !== scannedIp) return current ?? null;
 
     const oldOpen = new Set(host.ports.filter((p) => p.open).map((p) => p.port));
     const newOpen = openPorts.map((p) => p.port);
@@ -1250,6 +1252,11 @@ export class ObservatoryManager {
 
       // Local / Virtual / Custom CIDR sweep!
       const isWatchlist = Boolean(net.customTargets && net.customTargets.length > 0);
+      // The scope this sweep covers, as it was when it started: a watchlist's own targets, else the network's range.
+      const sweptScope = `${net.cidr}|${JSON.stringify(net.customTargets ?? [])}`;
+      const sweptTargets = isWatchlist ? new Set(net.customTargets) : null;
+      const sweptCidr = net.cidr;
+      const inSweptScope = (ip: string) => (sweptTargets ? sweptTargets.has(ip) : !sweptCidr.includes('/') || ipInCidr(ip, sweptCidr));
       const isBaselineScan = !net.lastScanAt;
       // Adapter networks can be huge (corporate /16, Hyper-V /20); networks the user typed in are swept as given.
       const scanCidr =
@@ -1284,21 +1291,22 @@ export class ObservatoryManager {
         opts.useSsdp && net.kind === 'local' ? discoverSsdp(1400, sourceIp) : Promise.resolve(new Map()),
       ]);
 
+      // Passive sources list every device the PC has heard of; keep the ones in scope (for a watchlist, its targets).
       for (const a of arpCache) {
-        if (!net.cidr.includes('/') || ipInCidr(a.ip, net.cidr)) {
+        if (inSweptScope(a.ip)) {
           const rec = touch(a.ip, 'arp');
           rec.mac = a.mac;
         }
       }
       for (const [ip, hit] of mdnsHits) {
-        if (!net.cidr.includes('/') || ipInCidr(ip, net.cidr)) {
+        if (inSweptScope(ip)) {
           const rec = touch(ip, 'mdns');
           if (hit.hostname) rec.hostname = hit.hostname;
           if (hit.services.length) rec.mdnsServices = hit.services;
         }
       }
       for (const [ip, hit] of ssdpHits) {
-        if (!net.cidr.includes('/') || ipInCidr(ip, net.cidr)) {
+        if (inSweptScope(ip)) {
           const rec = touch(ip, 'ssdp');
           rec.ssdp = {
             friendlyName: hit.friendlyName,
@@ -1419,6 +1427,16 @@ export class ObservatoryManager {
 
       // Merge all discovered hosts into inventory & fire discovery alerts
       ensureNotDeleted();
+      // If the user edited the network's targets or range while the sweep ran, keep only results still in its scope,
+      // or a target they just removed would come straight back. (An adapter network's narrowed sweep can fall outside
+      // its stored range after the adapter changes subnet, so results are only re-checked after an edit.)
+      if (`${net.cidr}|${JSON.stringify(net.customTargets ?? [])}` !== sweptScope) {
+        const targetsNow = net.customTargets && net.customTargets.length > 0 ? new Set(net.customTargets) : null;
+        const inScopeNow = (ip: string) => (targetsNow ? targetsNow.has(ip) : !net.cidr.includes('/') || ipInCidr(ip, net.cidr));
+        for (const ip of Array.from(foundIps.keys())) {
+          if (!inScopeNow(ip)) foundIps.delete(ip);
+        }
+      }
       let newCount = 0;
       const identifiable =
         net.kind === 'local' || net.kind === 'virtual' || net.kind === 'custom'
