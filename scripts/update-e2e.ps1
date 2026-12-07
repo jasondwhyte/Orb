@@ -61,14 +61,16 @@ function Build-Installer([string]$version, [string]$publicKey) {
   return $exe
 }
 
-function Start-App {
+# -Accessible switches on Chromium's accessibility tree, which Invoke-AppButton reads.
+function Start-App([switch]$Accessible) {
   $install = Get-Install
   if (-not $install) { throw "$product is not installed" }
   # The uninstall entry names the uninstaller, which sits next to the app.
   if ($install.UninstallString -notmatch '^"([^"]+)"') { throw "Can't read the install folder from '$($install.UninstallString)'" }
   $exe = Join-Path (Split-Path -Parent $Matches[1]) "$product.exe"
   if (-not (Test-Path $exe)) { throw "No $exe" }
-  Start-Process -FilePath $exe
+  if ($Accessible) { Start-Process -FilePath $exe -ArgumentList '--force-renderer-accessibility' }
+  else { Start-Process -FilePath $exe }
 }
 
 function Install-Old([string]$installer) {
@@ -101,8 +103,10 @@ function Invoke-AppButton([string]$pattern, [int]$seconds = 90) {
     [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
   $deadline = (Get-Date).AddSeconds($seconds)
   $seen = @()
+  $windows = 0
   while ((Get-Date) -lt $deadline) {
     foreach ($proc in (Get-App | Where-Object { $_.MainWindowHandle -ne 0 })) {
+      $windows++
       $window = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
       $buttons = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $isButton))
       $seen = $buttons | ForEach-Object { $_.Current.Name }
@@ -115,7 +119,7 @@ function Invoke-AppButton([string]$pattern, [int]$seconds = 90) {
     }
     Start-Sleep -Seconds 2
   }
-  throw "Could not find a button like '$pattern' in the $product window. Buttons seen: $($seen -join ' | ')"
+  throw "Could not find a button like '$pattern' in the $product window. Windows inspected: $windows. Buttons seen: $($seen -join ' | ')"
 }
 
 try {
@@ -137,7 +141,7 @@ try {
 
   Step "1. Install $current, let it find $next, then Restart and update now"
   Install-Old $oldInstaller
-  Start-App
+  Start-App -Accessible
   Wait-Staged
   Invoke-AppButton 'Engine Options*'
   Invoke-AppButton 'Restart and update now'
