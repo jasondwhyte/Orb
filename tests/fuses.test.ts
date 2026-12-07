@@ -95,6 +95,19 @@ describe('Electron fuse check (CI gate for the packaged app)', () => {
     expect(runCheck(file).code).toBe(1);
   });
 
+  it('still loads when Git checks the script out with Windows line endings', async () => {
+    // Windows runners check files out with CRLF; a "#!" line ending in \r broke the import there.
+    const crlfDir = fs.mkdtempSync(path.join(ROOT, 'scripts', '.crlf-'));
+    try {
+      const copy = path.join(crlfDir, 'check-fuses.mjs');
+      fs.writeFileSync(copy, fs.readFileSync(SCRIPT, 'utf8').replace(/\r?\n/g, '\r\n'));
+      const mod = await import(/* @vite-ignore */ copy);
+      expect(mod.checkFuseWire({ version: '1', [FuseV1Options.RunAsNode]: FUSE_OFF }, { runAsNode: false })).toEqual([]);
+    } finally {
+      fs.rmSync(crlfDir, { recursive: true, force: true });
+    }
+  });
+
   it('treats a missing or removed fuse as wrong', () => {
     expect(checkFuseWire({ version: '1', [FuseV1Options.RunAsNode]: 114 }, { runAsNode: false })).toEqual([
       'RunAsNode: expected off, found removed',

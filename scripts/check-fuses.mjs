@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Fails unless a packaged Orb.exe has the Electron fuses that package.json's build.electronFuses asks for.
  * `electron-fuses read` only prints the fuses and always exits 0, so it can't catch a build that lost them.

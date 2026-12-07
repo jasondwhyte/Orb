@@ -18,13 +18,18 @@ const sample = (t: number, ok: boolean, rttMs: number | null = ok ? 10 : null): 
 
 describe('hourly rollups', () => {
   const dirs: string[] = [];
+  const opened: OrbDatabase[] = [];
   const open = () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orb-rollup-'));
     dirs.push(dir);
-    return { dir, db: new OrbDatabase(dir) };
+    const db = new OrbDatabase(dir);
+    opened.push(db);
+    return { dir, db };
   };
   afterEach(() => {
     vi.useRealTimers();
+    // Windows can't delete a database file that is still open.
+    for (const db of opened.splice(0)) db.close();
     for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
   });
 
