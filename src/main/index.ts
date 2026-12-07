@@ -12,6 +12,7 @@ import { MonitorScheduler } from './monitoring/scheduler';
 import { TraceManager } from './monitoring/traceroute';
 import { registerIpcHandlers } from './ipc';
 import { launchDetached } from './updater/launch';
+import { isPerUserInstall, isProcessRunning } from './updater/windows';
 import { Updater, parseUpdateConfig, resolveUpdateChannel } from './updater/updater';
 import { createRendererUrlCheck, hardenSession, installAppHardening, isTrustedIpcSender } from './security';
 
@@ -67,6 +68,8 @@ function createUpdater(isEnabled: () => boolean): Updater {
     // Chromium's network stack, so the user's system proxy settings apply.
     fetch: ((input: string | URL, init?: RequestInit) => net.fetch(String(input), init)) as typeof fetch,
     launchInstaller: launchDetached,
+    isPerUserInstall,
+    isProcessRunning,
     isEnabled,
     onStatus: () => {
       if (scheduler) broadcast('orb:state:sync', { reason: 'update', state: getBootstrap() });

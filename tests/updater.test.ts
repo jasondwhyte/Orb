@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { UpdateStatus } from '../src/shared/types';
 import { isNewerVersion, isValidPublicKey, verifySignedManifest } from '../src/main/updater/manifest';
 import { launchDetached } from '../src/main/updater/launch';
+import { tasklistShows, uninstallEntriesMention } from '../src/main/updater/windows';
 import { Updater, parseUpdateConfig, resolveUpdateChannel, type UpdateConfig, type UpdaterDeps } from '../src/main/updater/updater';
 
 function makeKeys() {
@@ -181,6 +182,8 @@ describe('Updater', () => {
   let statuses: UpdateStatus[];
   let enabled: boolean;
   let writable: boolean;
+  let perUser: boolean;
+  let runningInstallers: string[];
   let clock: number;
   let config: UpdateConfig;
 
@@ -204,6 +207,8 @@ describe('Updater', () => {
       onStatus: (s) => statuses.push(s),
       now: () => clock,
       canWriteInstallDir: () => writable,
+      isPerUserInstall: () => perUser,
+      isProcessRunning: (name) => runningInstallers.includes(name),
       ...overrides,
     });
 
@@ -223,6 +228,8 @@ describe('Updater', () => {
     statuses = [];
     enabled = true;
     writable = true;
+    perUser = true;
+    runningInstallers = [];
     clock = Date.UTC(2026, 11, 1);
     server = http.createServer((req, res) => {
       const name = decodeURIComponent((req.url ?? '/').replace(/^\/feed\//, ''));
@@ -435,6 +442,44 @@ describe('Updater', () => {
     expect(launches).toEqual([{ file: path.join(dir, 'updates', file), args: ['--updated', '--force-run'] }]);
   });
 
+  it('does not install silently into an all-users copy, even when run as administrator', async () => {
+    const file = publish('1.1.0');
+    // Elevated, so the folder is writable, but Windows has this copy registered for all users.
+    writable = true;
+    perUser = false;
+    const updater = make();
+    expect(await updater.checkNow()).toMatchObject({ state: 'ready', needsAdmin: true });
+    expect(updater.applyPendingAtStartup()).toBe(false);
+    expect(updater.applyOnQuit()).toBe(false);
+    expect(launches).toEqual([]);
+
+    expect(updater.requestInstallNow()).toBe(true);
+    expect(updater.applyOnQuit()).toBe(true);
+    // Shown, not silent, and without /currentuser, so the installer keeps the all-users scope.
+    expect(launches).toEqual([{ file: path.join(dir, 'updates', file), args: ['--updated', '--force-run'] }]);
+  });
+
+  it('does not start a second installer while the first is still open, however long that takes', async () => {
+    const file = publish('1.1.0');
+    await make().checkNow();
+    expect(make().applyOnQuit()).toBe(true);
+
+    // An hour later the first installer is still sitting at a prompt.
+    clock += 3600_000;
+    runningInstallers = [file];
+    const blocked = make();
+    expect(blocked.applyPendingAtStartup()).toBe(false);
+    expect(blocked.requestInstallNow()).toBe(false);
+    expect(blocked.getStatus().error).toMatch(/already being installed/);
+    expect(blocked.applyOnQuit()).toBe(false);
+    expect(launches).toHaveLength(1);
+
+    // Once it has gone (cancelled, say), the update can be tried again.
+    runningInstallers = [];
+    expect(make().applyOnQuit()).toBe(true);
+    expect(launches).toHaveLength(2);
+  });
+
   it('tries at launch only once per version, so a failing install cannot keep closing the app', async () => {
     publish('1.1.0');
     await make().checkNow();
@@ -632,5 +677,41 @@ describe('launching the installer', () => {
 
   it('starts a real program without waiting for it', () => {
     expect(() => launchDetached(process.execPath, ['-e', ''])).not.toThrow();
+  });
+});
+
+describe('asking Windows', () => {
+  // What "reg export HKCU\\...\\Uninstall" writes: backslashes and quotes inside values are escaped.
+  const reg = [
+    'Windows Registry Editor Version 5.00',
+    '',
+    '[HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\9a1c-guid]',
+    '"DisplayName"="Orb 0.1.0"',
+    '"UninstallString"="\\"C:\\\\Users\\\\José\\\\AppData\\\\Local\\\\Programs\\\\Orb\\\\Uninstall Orb.exe\\" /currentuser"',
+    '"QuietUninstallString"="\\"C:\\\\Users\\\\José\\\\AppData\\\\Local\\\\Programs\\\\Orb\\\\Uninstall Orb.exe\\" /currentuser /S"',
+    '"DisplayIcon"="C:\\\\Program Files\\\\Other\\\\Other.exe,0"',
+    '',
+  ].join('\r\n');
+
+  it('recognises a per-user install by its uninstall entry, whatever the letter case or trailing slash', () => {
+    expect(uninstallEntriesMention(reg, 'C:\\Users\\José\\AppData\\Local\\Programs\\Orb')).toBe(true);
+    expect(uninstallEntriesMention(reg, 'c:\\users\\josé\\appdata\\local\\programs\\orb\\')).toBe(true);
+  });
+
+  it('does not mistake another folder for it', () => {
+    expect(uninstallEntriesMention(reg, 'C:\\Program Files\\Orb')).toBe(false);
+    // Only uninstallers count, not any value that happens to mention a folder.
+    expect(uninstallEntriesMention(reg, 'C:\\Program Files\\Other')).toBe(false);
+    // A folder whose name merely starts the same is a different install.
+    expect(uninstallEntriesMention(reg, 'C:\\Users\\José\\AppData\\Local\\Programs\\Or')).toBe(false);
+    expect(uninstallEntriesMention('', 'C:\\Anything')).toBe(false);
+  });
+
+  it('reads tasklist output for a running installer', () => {
+    const running = '"Orb-Setup-1.1.0.exe","4242","Console","1","52,100 K"\r\n';
+    expect(tasklistShows(running, 'Orb-Setup-1.1.0.exe')).toBe(true);
+    expect(tasklistShows(running, 'orb-setup-1.1.0.EXE')).toBe(true);
+    expect(tasklistShows(running, 'Orb-Setup-1.1.exe')).toBe(false);
+    expect(tasklistShows('INFO: No tasks are running which match the specified criteria.\r\n', 'Orb-Setup-1.1.0.exe')).toBe(false);
   });
 });

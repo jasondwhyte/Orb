@@ -34,7 +34,10 @@ const MAX_INSTALL_ATTEMPTS = 3;
 const MAX_STARTUP_ATTEMPTS = 1;
 /** How long a version that would not install is left alone before trying again. */
 const FAILED_VERSION_BACKOFF_MS = 3 * 24 * 3600_000;
-/** An installer started this recently may still be running; don't start a second one on top of it. */
+/**
+ * An installer started this recently is taken to be still running, without asking Windows. After that it
+ * only counts as running if its process is actually there (it may be sitting at a prompt).
+ */
 const INSTALL_IN_PROGRESS_MS = 5 * 60_000;
 
 /** Ask for the live file, not a cached copy of an earlier release. */
@@ -104,8 +107,12 @@ export interface UpdaterDeps {
   isEnabled: () => boolean;
   onStatus?: (status: UpdateStatus) => void;
   now?: () => number;
-  /** Overridable for tests: can the install folder be written without elevation? */
+  /** Overridable for tests: can the install folder be written by this process? */
   canWriteInstallDir?: (dir: string) => boolean;
+  /** Was this copy installed for the current user only, according to Windows' own records? */
+  isPerUserInstall: (dir: string) => boolean;
+  /** Is a program with this file name running right now? */
+  isProcessRunning: (imageName: string) => boolean;
 }
 
 interface PendingRecord {
@@ -264,8 +271,19 @@ export class Updater {
     return age >= 0 && age < FAILED_VERSION_BACKOFF_MS;
   }
 
+  private silentInstallAllowed: boolean | undefined;
+
+  /**
+   * True unless this is a per-user install in a folder this process can write. Being able to write is not
+   * enough: an all-users copy run as administrator can write its folder too, and must still not be replaced by
+   * a silent per-user install. Asked once per run, since neither answer changes while the app is open.
+   */
   private needsAdmin(): boolean {
-    return !(this.deps.canWriteInstallDir ?? defaultCanWrite)(this.deps.installDir);
+    if (this.silentInstallAllowed === undefined) {
+      const dir = this.deps.installDir;
+      this.silentInstallAllowed = this.deps.isPerUserInstall(dir) && (this.deps.canWriteInstallDir ?? defaultCanWrite)(dir);
+    }
+    return !this.silentInstallAllowed;
   }
 
   // ---- installing -----------------------------------------------------------------------------
@@ -279,6 +297,8 @@ export class Updater {
     if (record.installStartedAt !== undefined) {
       const sinceStart = this.now() - record.installStartedAt;
       if (sinceStart >= 0 && sinceStart < INSTALL_IN_PROGRESS_MS) return 'in-progress';
+      // Past that window, an installer that is still open (waiting at a prompt, say) still blocks a second one.
+      if (this.deps.isProcessRunning(manifest.file)) return 'in-progress';
     }
     if (atStartup && record.startupAttempts >= MAX_STARTUP_ATTEMPTS) return 'startup-tried';
     if (record.attempts >= MAX_INSTALL_ATTEMPTS) {
@@ -344,7 +364,8 @@ export class Updater {
    */
   public applyPendingAtStartup(): boolean {
     try {
-      if (!this.active() || this.needsAdmin()) return false;
+      // Checked in this order so a launch with nothing waiting asks Windows nothing.
+      if (!this.active() || !fs.existsSync(this.file(PENDING_FILE)) || this.needsAdmin()) return false;
     } catch {
       return false;
     }
