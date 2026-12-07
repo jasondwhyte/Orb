@@ -35,7 +35,7 @@ const MAX_STARTUP_ATTEMPTS = 1;
 /** How long a version that would not install is left alone before trying again. */
 const FAILED_VERSION_BACKOFF_MS = 3 * 24 * 3600_000;
 /** An installer started this recently may still be running; don't start a second one on top of it. */
-const INSTALL_IN_PROGRESS_MS = 2 * 60_000;
+const INSTALL_IN_PROGRESS_MS = 5 * 60_000;
 
 /** Ask for the live file, not a cached copy of an earlier release. */
 const NO_CACHE = { 'cache-control': 'no-cache', pragma: 'no-cache' };
@@ -114,6 +114,12 @@ interface PendingRecord {
   attempts: number;
   startupAttempts: number;
   installStartedAt?: number;
+}
+
+interface Staged {
+  record: PendingRecord;
+  manifest: UpdateManifest;
+  installer: string;
 }
 
 interface FailedRecord {
@@ -199,7 +205,7 @@ export class Updater {
   }
 
   /** Removes staged installers and the pending record; keeps the note about a version that failed. */
-  private clearStaged(): void {
+  private clearStaged(keep?: string): void {
     let names: string[];
     try {
       names = fs.readdirSync(this.deps.dir);
@@ -207,7 +213,7 @@ export class Updater {
       return;
     }
     for (const name of names) {
-      if (name === STATE_FILE) continue;
+      if (name === STATE_FILE || name === keep) continue;
       try {
         fs.rmSync(this.file(name), { force: true, recursive: true });
       } catch {
@@ -220,7 +226,7 @@ export class Updater {
    * The staged update, if there is one that is still worth installing: its manifest is signed by our key,
    * it is newer than this copy, and the installer on disk still has the signed hash.
    */
-  private loadPending(): { record: PendingRecord; manifest: UpdateManifest; installer: string } | null {
+  private loadPending(): Staged | null {
     const config = this.deps.config;
     if (!config) return null;
     const record = this.readJson<PendingRecord>(PENDING_FILE);
@@ -265,42 +271,66 @@ export class Updater {
   // ---- installing -----------------------------------------------------------------------------
 
   /**
-   * Runs the staged installer. `relaunch` reopens the app afterwards; `silent` hides the installer's
-   * windows. Returns true when the installer was started, after which the app must get out of its way.
+   * Why the staged update can't be installed right now, or null when it can. Giving up on a version that
+   * keeps failing is recorded here, so it happens once whoever asks.
    */
-  private install(options: { relaunch: boolean; silent: boolean; atStartup?: boolean }): boolean {
-    if (this.installerLaunched) return false;
-    const pending = this.loadPending();
-    if (!pending) return false;
-    const { record, manifest, installer } = pending;
-
+  private installBlocker(pending: Staged, atStartup: boolean): 'in-progress' | 'startup-tried' | 'gave-up' | null {
+    const { record, manifest } = pending;
     if (record.installStartedAt !== undefined) {
       const sinceStart = this.now() - record.installStartedAt;
-      if (sinceStart >= 0 && sinceStart < INSTALL_IN_PROGRESS_MS) return false;
+      if (sinceStart >= 0 && sinceStart < INSTALL_IN_PROGRESS_MS) return 'in-progress';
     }
-    if (options.atStartup && record.startupAttempts >= MAX_STARTUP_ATTEMPTS) return false;
+    if (atStartup && record.startupAttempts >= MAX_STARTUP_ATTEMPTS) return 'startup-tried';
     if (record.attempts >= MAX_INSTALL_ATTEMPTS) {
       // It was run and this is still the old version: stop retrying on every launch.
       this.writeJson(STATE_FILE, { failedVersion: manifest.version, failedAt: this.now() } satisfies FailedRecord);
       this.clearStaged();
       this.setStatus({ state: 'error', error: `Version ${manifest.version} could not be installed automatically.` });
-      return false;
+      return 'gave-up';
     }
+    return null;
+  }
 
-    // --updated tells the installer this is an update, so it keeps shortcuts and the install folder.
-    const args = ['--updated'];
-    if (options.silent) args.push('/S');
-    if (options.relaunch) args.push('--force-run');
+  /**
+   * Runs the staged installer. `relaunch` reopens the app afterwards; `silent` hides the installer's
+   * windows. Returns true when the installer was started, after which the app must get out of its way.
+   * Never throws: a failed update must not stop the app from starting or closing.
+   */
+  private install(options: { relaunch: boolean; silent: boolean; atStartup?: boolean }): boolean {
+    if (this.installerLaunched) return false;
+    let version: string | undefined;
     try {
+      const pending = this.loadPending();
+      if (!pending) return false;
+      const { record, manifest, installer } = pending;
+      version = manifest.version;
+      if (this.installBlocker(pending, options.atStartup ?? false)) return false;
+
+      // --updated tells the installer this is an update, so it keeps shortcuts and the install folder.
+      const args = ['--updated'];
+      // Silent installs only happen for a copy in the user's own folder. Saying so stops the installer from
+      // asking for elevation when an all-users copy is also registered on this PC.
+      if (options.silent) args.push('/S', '/currentuser');
+      if (options.relaunch) args.push('--force-run');
       this.writeJson(PENDING_FILE, {
         ...record,
         attempts: record.attempts + 1,
         startupAttempts: record.startupAttempts + (options.atStartup ? 1 : 0),
         installStartedAt: this.now(),
       } satisfies PendingRecord);
-      this.deps.launchInstaller(installer, args);
+      try {
+        this.deps.launchInstaller(installer, args);
+      } catch (err) {
+        // Nothing is running, so the "may still be installing" window doesn't apply to this attempt.
+        this.writeJson(PENDING_FILE, {
+          ...record,
+          attempts: record.attempts + 1,
+          startupAttempts: record.startupAttempts + (options.atStartup ? 1 : 0),
+        } satisfies PendingRecord);
+        throw err;
+      }
     } catch (err) {
-      this.setStatus({ state: 'error', availableVersion: manifest.version, error: `The update could not be started: ${describe(err)}` });
+      this.setStatus({ state: 'error', availableVersion: version, error: `The update could not be started: ${describe(err)}` });
       return false;
     }
     this.installerLaunched = true;
@@ -313,8 +343,11 @@ export class Updater {
    * the app reopens on the new version. Returns true when the caller must quit immediately.
    */
   public applyPendingAtStartup(): boolean {
-    if (!this.active()) return false;
-    if (this.needsAdmin()) return false;
+    try {
+      if (!this.active() || this.needsAdmin()) return false;
+    } catch {
+      return false;
+    }
     return this.install({ relaunch: true, silent: true, atStartup: true });
   }
 
@@ -333,16 +366,40 @@ export class Updater {
     return this.install({ relaunch: false, silent: true });
   }
 
+  /** True once the user asked to restart into the update; if the install then can't start, the app should reopen itself. */
+  public restartRequested(): boolean {
+    return this.relaunchRequested;
+  }
+
   /**
-   * The user asked to update now. Returns true when an update is staged; the caller then quits the app and
-   * applyOnQuit() installs it and reopens Orb.
+   * The user asked to update now. Returns true when an update is staged and can be installed; the caller then
+   * quits the app and applyOnQuit() installs it and reopens Orb. False leaves the app running.
    */
   public requestInstallNow(): boolean {
     if (this.deps.channel !== 'direct' || this.installerLaunched) return false;
-    if (!this.loadPending()) {
+    let pending: Staged | null;
+    let blocker: ReturnType<Updater['installBlocker']>;
+    try {
+      pending = this.loadPending();
+      blocker = pending ? this.installBlocker(pending, false) : null;
+    } catch (err) {
+      this.setStatus({ state: 'error', error: `The update could not be started: ${describe(err)}` });
+      return false;
+    }
+    if (!pending) {
       this.setStatus({ state: 'idle' });
       return false;
     }
+    if (blocker === 'in-progress') {
+      this.setStatus({
+        state: 'ready',
+        availableVersion: pending.manifest.version,
+        needsAdmin: this.needsAdmin() || undefined,
+        error: 'An update is already being installed. Try again in a few minutes.',
+      });
+      return false;
+    }
+    if (blocker) return false;
     this.relaunchRequested = true;
     return true;
   }
@@ -352,7 +409,9 @@ export class Updater {
   /** Starts the background schedule. Safe to call for any channel; it only does work for `direct`. */
   public start(): void {
     if (this.deps.channel !== 'direct' || this.timer) return;
-    const pending = this.active() ? this.loadPending() : null;
+    // Also when automatic updates are off: this clears out an installer that has done its job, and lets the
+    // user install by hand one that was downloaded before they switched updates off.
+    const pending = this.deps.config ? this.loadPending() : null;
     if (pending) this.setStatus({ state: 'ready', availableVersion: pending.manifest.version, needsAdmin: this.needsAdmin() || undefined });
     const run = () => void this.checkNow();
     this.timer = setTimeout(() => {
@@ -379,7 +438,19 @@ export class Updater {
     if (!this.checking) {
       this.checking = this.check(this.deps.config)
         .catch((err) => {
-          this.setStatus({ state: 'error', error: `Couldn't check for updates: ${describe(err)}` });
+          const error = `Couldn't check for updates: ${describe(err)}`;
+          // A failed check doesn't take away an update that is already downloaded.
+          const staged = this.loadPending();
+          if (staged) {
+            this.setStatus({
+              state: 'ready',
+              availableVersion: staged.manifest.version,
+              needsAdmin: this.needsAdmin() || undefined,
+              error,
+            });
+          } else {
+            this.setStatus({ state: 'error', error });
+          }
         })
         .then(() => {
           this.checking = null;
@@ -398,6 +469,7 @@ export class Updater {
     this.status.lastCheckedAt = this.now();
 
     if (!isNewerVersion(manifest.version, this.deps.currentVersion)) {
+      // Up to date, or the release that was waiting has been withdrawn.
       this.clearStaged();
       this.setStatus({ state: 'idle' });
       return;
@@ -406,11 +478,10 @@ export class Updater {
       this.setStatus({ state: 'error', error: `Version ${manifest.version} could not be installed automatically.` });
       return;
     }
-    const sameAsStaged = staged && staged.manifest.version === manifest.version && staged.manifest.sha512 === manifest.sha512;
-    // A feed that steps back to an older release doesn't replace a newer one already waiting.
-    const olderThanStaged = staged && isNewerVersion(staged.manifest.version, manifest.version);
-    if (staged && (sameAsStaged || olderThanStaged)) {
-      this.setStatus({ state: 'ready', availableVersion: staged.manifest.version, needsAdmin: this.needsAdmin() || undefined });
+    // The feed decides: whatever it offers now replaces anything else that was waiting, so a release that was
+    // withdrawn in favour of a lower (but still newer than this copy) version is not installed.
+    if (staged && staged.manifest.version === manifest.version && staged.manifest.sha512 === manifest.sha512) {
+      this.setStatus({ state: 'ready', availableVersion: manifest.version, needsAdmin: this.needsAdmin() || undefined });
       return;
     }
     this.setStatus({ state: 'downloading', availableVersion: manifest.version });
@@ -438,10 +509,10 @@ export class Updater {
 
   /** Streams the installer to a .part file, refusing anything that isn't exactly the signed size and hash. */
   private async download(config: UpdateConfig, manifest: UpdateManifest): Promise<void> {
-    this.clearStaged();
     fs.mkdirSync(this.deps.dir, { recursive: true });
     const finalPath = this.file(manifest.file);
-    const partPath = `${finalPath}.part`;
+    const partName = `${manifest.file}.part`;
+    const partPath = this.file(partName);
     const res = await this.deps.fetch(new URL(encodeURIComponent(manifest.file), config.feedUrl), {
       headers: NO_CACHE,
       redirect: 'follow',
@@ -469,6 +540,8 @@ export class Updater {
       fs.rmSync(partPath, { force: true });
       throw new Error('the update download does not match its signed hash');
     }
+    // Only now does the previous staged update (if any) make way, so a failed download costs nothing.
+    this.clearStaged(partName);
     fs.renameSync(partPath, finalPath);
   }
 }

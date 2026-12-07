@@ -1,5 +1,4 @@
 import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, net, screen, session, shell } from 'electron';
-import { spawn } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,6 +11,7 @@ import { ObservatoryManager } from './discovery/manager';
 import { MonitorScheduler } from './monitoring/scheduler';
 import { TraceManager } from './monitoring/traceroute';
 import { registerIpcHandlers } from './ipc';
+import { launchDetached } from './updater/launch';
 import { Updater, parseUpdateConfig, resolveUpdateChannel } from './updater/updater';
 import { createRendererUrlCheck, hardenSession, installAppHardening, isTrustedIpcSender } from './security';
 
@@ -66,11 +66,7 @@ function createUpdater(isEnabled: () => boolean): Updater {
     installDir,
     // Chromium's network stack, so the user's system proxy settings apply.
     fetch: ((input: string | URL, init?: RequestInit) => net.fetch(String(input), init)) as typeof fetch,
-    launchInstaller: (file, args) => {
-      const child = spawn(file, args, { detached: true, stdio: 'ignore' });
-      child.on('error', () => undefined);
-      child.unref();
-    },
+    launchInstaller: launchDetached,
     isEnabled,
     onStatus: () => {
       if (scheduler) broadcast('orb:state:sync', { reason: 'update', state: getBootstrap() });
@@ -294,6 +290,9 @@ app.on('second-instance', () => {
 app
   .whenReady()
   .then(async () => {
+    // A second copy is already on its way out (see the lock above). It must not open the database or run a
+    // waiting update, which would close the copy that is in use.
+    if (!gotLock) return;
     hardenSession(session.defaultSession);
     const dataDir = path.join(app.getPath('userData'), 'data');
     db = new OrbDatabase(dataDir);
@@ -468,7 +467,10 @@ app.on('before-quit', () => {
 
 // Everything is shut down by now, so a downloaded update can replace the files without anyone noticing.
 app.on('will-quit', () => {
-  updater?.applyOnQuit();
+  if (!updater) return;
+  const installing = updater.applyOnQuit();
+  // "Restart and update now" must always bring the app back, even if the installer could not be started.
+  if (!installing && updater.restartRequested()) app.relaunch();
 });
 
 app.on('window-all-closed', () => {

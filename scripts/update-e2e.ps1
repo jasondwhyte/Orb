@@ -52,8 +52,9 @@ function Wait-Until([string]$what, [int]$seconds, [scriptblock]$test) {
 }
 
 function Build-Installer([string]$version, [string]$publicKey) {
+  # Out-Host keeps the build log out of this function's return value.
   pnpm exec electron-builder --win nsis --publish never "-c.extraMetadata.version=$version" `
-    "-c.extraMetadata.updates.feedUrl=$feedUrl" "-c.extraMetadata.updates.publicKey=$publicKey"
+    "-c.extraMetadata.updates.feedUrl=$feedUrl" "-c.extraMetadata.updates.publicKey=$publicKey" | Out-Host
   if ($LASTEXITCODE -ne 0) { throw "electron-builder failed for $version" }
   $exe = Join-Path $root "release\$product-Setup-$version.exe"
   if (-not (Test-Path $exe)) { throw "Expected installer $exe was not built" }
@@ -123,7 +124,7 @@ try {
   Move-Item -Force $newInstaller $feed
   $env:UPDATE_SIGNING_KEY = $keys.privateKey
   $env:UPDATE_PUBLIC_KEY = $keys.publicKey
-  node scripts/make-update-manifest.mjs (Join-Path $feed (Split-Path -Leaf $newInstaller)) --version $next
+  node scripts/make-update-manifest.mjs (Join-Path $feed (Split-Path -Leaf $newInstaller)) --version $next | Out-Host
   if ($LASTEXITCODE -ne 0) { throw 'make-update-manifest failed' }
   $oldInstaller = Join-Path $work "$product-Setup-$current.exe"
   Move-Item -Force (Build-Installer $current $keys.publicKey) $oldInstaller

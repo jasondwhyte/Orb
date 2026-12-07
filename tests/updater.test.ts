@@ -8,6 +8,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { UpdateStatus } from '../src/shared/types';
 import { isNewerVersion, isValidPublicKey, verifySignedManifest } from '../src/main/updater/manifest';
+import { launchDetached } from '../src/main/updater/launch';
 import { Updater, parseUpdateConfig, resolveUpdateChannel, type UpdateConfig, type UpdaterDeps } from '../src/main/updater/updater';
 
 function makeKeys() {
@@ -260,7 +261,7 @@ describe('Updater', () => {
     await updater.checkNow();
 
     expect(updater.applyOnQuit()).toBe(true);
-    expect(launches).toEqual([{ file: path.join(dir, 'updates', file), args: ['--updated', '/S'] }]);
+    expect(launches).toEqual([{ file: path.join(dir, 'updates', file), args: ['--updated', '/S', '/currentuser'] }]);
     // Quitting twice (or a second handler) must not start a second installer.
     expect(updater.applyOnQuit()).toBe(false);
     expect(launches).toHaveLength(1);
@@ -273,7 +274,7 @@ describe('Updater', () => {
     // A new process: nothing in memory, only what was staged on disk.
     const next = make();
     expect(next.applyPendingAtStartup()).toBe(true);
-    expect(launches).toEqual([{ file: path.join(dir, 'updates', file), args: ['--updated', '/S', '--force-run'] }]);
+    expect(launches).toEqual([{ file: path.join(dir, 'updates', file), args: ['--updated', '/S', '/currentuser', '--force-run'] }]);
     // The app is on its way out; its quit handler must not start the installer again.
     expect(next.applyOnQuit()).toBe(false);
   });
@@ -409,7 +410,7 @@ describe('Updater', () => {
     expect((await updater.checkNow({ force: true })).state).toBe('ready');
     expect(updater.requestInstallNow()).toBe(true);
     expect(updater.applyOnQuit()).toBe(true);
-    expect(launches).toEqual([{ file: path.join(dir, 'updates', file), args: ['--updated', '/S', '--force-run'] }]);
+    expect(launches).toEqual([{ file: path.join(dir, 'updates', file), args: ['--updated', '/S', '/currentuser', '--force-run'] }]);
   });
 
   it('has nothing to install by hand when nothing is staged', () => {
@@ -509,11 +510,127 @@ describe('Updater', () => {
     expect(launches).toEqual([]);
   });
 
+  it('keeps the update that is waiting when a newer download fails', async () => {
+    const first = publish('1.1.0');
+    const updater = make();
+    await updater.checkNow();
+    const second = publish('1.2.0', Buffer.from('second installer'));
+    delete feed[second];
+
+    const status = await updater.checkNow();
+    expect(status).toMatchObject({ state: 'ready', availableVersion: '1.1.0', error: expect.stringMatching(/404/) });
+    expect(staged()).toEqual([first, 'pending.json']);
+    expect(updater.applyOnQuit()).toBe(true);
+    expect(launches[0].file).toBe(path.join(dir, 'updates', first));
+  });
+
+  it('drops a waiting update that the feed has withdrawn', async () => {
+    publish('1.2.0');
+    const updater = make();
+    await updater.checkNow();
+
+    // Stepped back to a lower release that is still newer than this copy: that one replaces it.
+    const lower = publish('1.1.0', Buffer.from('the safer release'));
+    expect(await updater.checkNow()).toMatchObject({ state: 'ready', availableVersion: '1.1.0' });
+    expect(staged()).toEqual([lower, 'pending.json']);
+
+    // Stepped back to what this copy already runs: nothing is left to install.
+    publish('1.0.0');
+    expect((await updater.checkNow()).state).toBe('idle');
+    expect(staged()).toEqual([]);
+    expect(updater.applyOnQuit()).toBe(false);
+    expect(launches).toEqual([]);
+  });
+
+  it('with automatic updates off, still cleans up after a manual update and still offers a waiting one', async () => {
+    publish('1.1.0');
+    await make().checkNow();
+    enabled = false;
+
+    const sameVersion = make();
+    sameVersion.start();
+    sameVersion.stop();
+    expect(sameVersion.getStatus()).toMatchObject({ state: 'ready', availableVersion: '1.1.0' });
+
+    const updated = make({ currentVersion: '1.1.0' });
+    updated.start();
+    updated.stop();
+    expect(staged()).toEqual([]);
+    expect(updated.getStatus().state).toBe('idle');
+  });
+
+  it('refuses "restart and update" when the install cannot go ahead, instead of closing the app for nothing', async () => {
+    publish('1.1.0');
+    await make().checkNow();
+
+    // An installer started moments ago may still be running.
+    expect(make().applyOnQuit()).toBe(true);
+    clock += 5_000;
+    const tooSoon = make();
+    expect(tooSoon.requestInstallNow()).toBe(false);
+    expect(tooSoon.restartRequested()).toBe(false);
+    expect(tooSoon.getStatus()).toMatchObject({ state: 'ready', error: expect.stringMatching(/already being installed/) });
+
+    // After the version has failed for good, there is nothing to restart into.
+    for (let i = 0; i < 2; i++) {
+      clock += 10 * 60_000;
+      expect(make().applyOnQuit()).toBe(true);
+    }
+    clock += 10 * 60_000;
+    const gaveUp = make();
+    expect(gaveUp.requestInstallNow()).toBe(false);
+    expect(gaveUp.getStatus()).toMatchObject({ state: 'error', error: expect.stringMatching(/could not be installed/) });
+    expect(launches).toHaveLength(3);
+  });
+
+  it('asks to be reopened when a requested restart cannot start the installer', async () => {
+    publish('1.1.0');
+    const updater = make({
+      launchInstaller: () => {
+        throw new Error('spawn EACCES');
+      },
+    });
+    await updater.checkNow();
+    expect(updater.requestInstallNow()).toBe(true);
+    expect(updater.applyOnQuit()).toBe(false);
+    expect(updater.restartRequested()).toBe(true);
+    // The failed start doesn't count as an install in progress, so the next try isn't held back.
+    clock += 1_000;
+    expect(make().applyOnQuit()).toBe(true);
+  });
+
+  it('opens the app normally when the staging folder cannot be written', async () => {
+    publish('1.1.0');
+    await make().checkNow();
+    const updates = path.join(dir, 'updates');
+    const record = JSON.parse(fs.readFileSync(path.join(updates, 'pending.json'), 'utf8')) as Record<string, unknown>;
+    fs.writeFileSync(path.join(updates, 'pending.json'), JSON.stringify({ ...record, attempts: 3 }));
+    // Giving up writes state.json; a folder in its place makes that write fail.
+    fs.mkdirSync(path.join(updates, 'state.json'));
+
+    const updater = make();
+    expect(updater.applyPendingAtStartup()).toBe(false);
+    expect(updater.requestInstallNow()).toBe(false);
+    expect(updater.applyOnQuit()).toBe(false);
+    expect(launches).toEqual([]);
+    expect(updater.getStatus().state).toBe('error');
+  });
+
   it('shares one check between callers that ask at the same time', async () => {
     publish('1.1.0');
     const updater = make();
     const [a, b] = await Promise.all([updater.checkNow(), updater.checkNow()]);
     expect(a).toEqual(b);
     expect(requests.filter((r) => r === 'update.json')).toHaveLength(1);
+  });
+});
+
+describe('launching the installer', () => {
+  it('throws straight away when the program cannot be started', () => {
+    expect(() => launchDetached(path.join(os.tmpdir(), 'orb-no-such-installer.exe'), ['/S'])).toThrow();
+  });
+
+  it('starts a real program without waiting for it', () => {
+    expect(() => launchDetached(process.execPath, ['-e', ''])).not.toThrow();
   });
 });
