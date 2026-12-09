@@ -47,7 +47,7 @@ export function releaseVersionProblems(version, tags = [], releaseTags = []) {
   }
   if (highest && compare(wanted, highest) <= 0) {
     problems.push(
-      `Version ${version} is not higher than ${highest.join('.')}, which is already tagged. ` +
+      `Version ${version} is not higher than ${highest.join('.')}, which already exists. ` +
         'Installed copies only update to a higher version: raise "version" in package.json and merge it first.',
     );
   }

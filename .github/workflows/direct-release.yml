@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+# One release run at a time, so two runs can't both draft the same version.
+concurrency:
+  group: direct-release
+
 env:
   # Where installed copies look for updates: this repository's latest published release, unless overridden.
   UPDATE_FEED_URL: ${{ vars.UPDATE_FEED_URL || format('https://github.com/{0}/releases/latest/download/', github.repository) }}

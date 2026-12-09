@@ -19,10 +19,12 @@ function remoteWithTags(name: string, tags: string[]): string {
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], {
       cwd: repo,
       stdio: 'pipe',
+      // Without git's own variables, so a run from inside a git hook can't point these commands at the real repository.
+      env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
     });
   git('init', '-q');
   git('commit', '-q', '--allow-empty', '-m', 'first');
-  for (const tag of tags) git('tag', tag);
+  for (const tag of tags) git('-c', 'tag.gpgsign=false', 'tag', tag);
   return repo;
 }
 
