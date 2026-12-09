@@ -14,6 +14,7 @@ import { registerIpcHandlers } from './ipc';
 import { launchDetached } from './updater/launch';
 import { isPerUserInstall, isProcessRunning } from './updater/windows';
 import { Updater, parseUpdateConfig, resolveUpdateChannel } from './updater/updater';
+import { StartupTimer, runStartup } from './startup';
 import { createRendererUrlCheck, hardenSession, installAppHardening, isTrustedIpcSender } from './security';
 
 // Single instance lock on Windows
@@ -39,6 +40,20 @@ let observatory: ObservatoryManager;
 let scheduler: MonitorScheduler;
 let tracer: TraceManager;
 let updater: Updater;
+
+// When each launch step happened, counted from the creation of the process (so it includes loading Electron).
+const startupTimer = new StartupTimer(app.getVersion(), process.getCreationTime() ?? Date.now());
+
+/** Leaves the last launch's timings beside the app's data, once the window is up and discovery is done. */
+function saveStartupTiming(): void {
+  if (!startupTimer.has('windowShown', 'discoveryDone')) return;
+  // Not worth holding anything up for, or failing over. Renamed into place so a reader never sees half a file.
+  const file = path.join(app.getPath('userData'), 'startup-timing.json');
+  void fs.promises
+    .writeFile(`${file}.tmp`, JSON.stringify(startupTimer.report(), null, 2))
+    .then(() => fs.promises.rename(`${file}.tmp`, file))
+    .catch(() => undefined);
+}
 
 /** The update feed and signing key a release build writes into package.json; absent in other builds. */
 function readUpdateConfig() {
@@ -168,6 +183,8 @@ function createMainWindow(): BrowserWindow {
 
   win.once('ready-to-show', () => {
     win.show();
+    startupTimer.mark('windowShown');
+    saveStartupTiming();
   });
 
   win.on('close', (e) => {
@@ -279,6 +296,11 @@ function setupTray(): void {
   });
 }
 
+function reportStartupFailure(err: unknown): void {
+  dialog.showErrorBox('Orb could not start', err instanceof Error ? err.stack || err.message : String(err));
+  app.quit();
+}
+
 const isRendererUrl = createRendererUrlCheck(getRendererUrl());
 installAppHardening(app, isRendererUrl, (url) => void shell.openExternal(url));
 
@@ -296,9 +318,11 @@ app
     // A second copy is already on its way out (see the lock above). It must not open the database or run a
     // waiting update, which would close the copy that is in use.
     if (!gotLock) return;
+    startupTimer.mark('appReady');
     hardenSession(session.defaultSession);
     const dataDir = path.join(app.getPath('userData'), 'data');
     db = new OrbDatabase(dataDir);
+    startupTimer.mark('databaseOpen');
 
     // Before the probe engine starts and holds files in the install folder open: if an update was downloaded
     // earlier and never got installed, install it now and reopen on the new version.
@@ -431,32 +455,48 @@ app
       },
     });
 
-    try {
-      await observatory.initialize();
-    } catch (err) {
-      // Keep going: an empty observatory with a visible error beats a window that never opens.
-      alerts.emitEvent({
-        severity: 'critical',
-        kind: 'engine_status',
-        title: 'Orb started with errors',
-        detail: `Network setup failed: ${err instanceof Error ? err.message : String(err)}`,
-      });
-    }
-    scheduler.start();
+    // The window opens on the saved state straight away. Reading adapters, Tailscale and the ARP cache can
+    // take seconds, so it happens behind the open window, which is sent the result when it lands.
+    const background = runStartup({
+      openWindow: () => {
+        mainWindow = createMainWindow();
+        setupTray();
+        startupTimer.mark('windowCreated');
+      },
+      discover: () => {
+        startupTimer.mark('discoveryStarted');
+        return observatory.initialize();
+      },
+      onDiscoverError: (err) => {
+        startupTimer.mark('discoveryFailed');
+        // Keep going: an empty observatory with a visible error beats one that never starts.
+        alerts.emitEvent({
+          severity: 'critical',
+          kind: 'engine_status',
+          title: 'Orb started with errors',
+          detail: `Network setup failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      },
+      startMonitoring: () => {
+        startupTimer.mark('discoveryDone');
+        saveStartupTiming();
+        broadcast('orb:state:sync', { reason: 'startup', state: getBootstrap() });
+        scheduler.start();
 
-    // Stream live NIC throughput counter updates to renderer every 2s
-    setInterval(() => {
-      broadcast('orb:adapters:update', observatory.getAdapters());
-    }, 2000);
+        // Stream live NIC throughput counter updates to renderer every 2s
+        setInterval(() => {
+          broadcast('orb:adapters:update', observatory.getAdapters());
+        }, 2000);
 
-    mainWindow = createMainWindow();
-    setupTray();
-    updater.start();
+        updater.start();
+      },
+      isQuitting: () => isQuitting,
+    });
+    // Not awaited: this handler is done once the window is open. A failure in the background still ends up
+    // in the same error box as one before it.
+    background.catch(reportStartupFailure);
   })
-  .catch((err) => {
-    dialog.showErrorBox('Orb could not start', err instanceof Error ? err.stack || err.message : String(err));
-    app.quit();
-  });
+  .catch(reportStartupFailure);
 
 app.on('before-quit', () => {
   isQuitting = true;

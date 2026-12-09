@@ -32,7 +32,7 @@ import { discoverMdns } from './mdns';
 import { discoverSsdp } from './ssdp';
 import { probeNetbios, reverseDnsLookup } from './netbios';
 import { PORT_PRESETS, scanHostPorts } from './ports';
-import { discoverTailscalePeers } from './tailscale';
+import { discoverTailscalePeers, type TailscaleStatusSnapshot } from './tailscale';
 
 const NETWORK_PALETTE = ['#22d3a7', '#38bdf8', '#a78bfa', '#f59e0b', '#fb7185', '#34d399', '#60a5fa', '#c084fc'];
 
@@ -119,6 +119,11 @@ export class ObservatoryManager {
   /** True once the engine has answered an adapter read; an empty signature alone can't tell "not read yet" from "no usable adapter". */
   private adaptersRead = false;
   private initialized = false;
+  /**
+   * The first adapter read and network sync of this run, while it is under way. The window is open by then, so
+   * a sweep can be asked for before it is done; it waits here, or it would use the addresses saved last time.
+   */
+  private startupSync: Promise<void> | null = null;
   private syncing = false;
   private limitWarned = new Set<string>();
   private cancelRequested = new Set<string>();
@@ -197,8 +202,15 @@ export class ObservatoryManager {
   }
 
   public async initialize(): Promise<void> {
-    await this.refreshAdapters(true);
-    await this.syncSystemNetworks();
+    // Tailscale is asked while the engine does its first read, instead of after it: both can be slow at launch.
+    const tailscale = discoverTailscalePeers();
+    const firstSync = (async () => {
+      await this.refreshAdapters(true);
+      await this.syncSystemNetworks(tailscale);
+    })();
+    // Whether or not it worked: a sweep only has to wait until the adapters have been looked at.
+    this.startupSync = firstSync.catch(() => undefined);
+    await firstSync;
     this.initialized = true;
 
     // Poll Windows NIC TX/RX counters every 2 seconds
@@ -286,18 +298,18 @@ export class ObservatoryManager {
     }
   }
 
-  private async syncSystemNetworks(): Promise<void> {
+  private async syncSystemNetworks(tailscale?: Promise<TailscaleStatusSnapshot>): Promise<void> {
     if (this.syncing) return;
     this.syncing = true;
     try {
-      await this.syncSystemNetworksInner();
+      await this.syncSystemNetworksInner(tailscale);
     } finally {
       this.syncing = false;
     }
   }
 
-  private async syncSystemNetworksInner(): Promise<void> {
-    const tsSnap = await discoverTailscalePeers();
+  private async syncSystemNetworksInner(tailscale?: Promise<TailscaleStatusSnapshot>): Promise<void> {
+    const tsSnap = await (tailscale ?? discoverTailscalePeers());
     this.tailscaleAvailable = tsSnap.available;
     this.tailscaleError = tsSnap.error;
 
@@ -1099,6 +1111,7 @@ export class ObservatoryManager {
   }
 
   public async scanNetwork(networkId: string, optionsOverride?: Partial<DiscoveryOptions>): Promise<ScanResult> {
+    if (this.startupSync) await this.startupSync;
     const net = this.networks.get(networkId);
     if (!net) return { foundCount: 0, newCount: 0 };
     if (net.scanStatus === 'scanning') return { foundCount: 0, newCount: 0 };
@@ -1592,6 +1605,7 @@ export class ObservatoryManager {
   }
 
   public async scanAllNetworks(optionsOverride?: Partial<DiscoveryOptions>): Promise<void> {
+    if (this.startupSync) await this.startupSync;
     const enabledNets = Array.from(this.networks.values()).filter((n) => n.enabled);
     await Promise.all(enabledNets.map((n) => this.scanNetwork(n.id, optionsOverride).catch(() => {})));
   }
