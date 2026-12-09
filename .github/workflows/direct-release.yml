@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+# One release run at a time, so two runs can't both draft the same version.
+concurrency:
+  group: direct-release
+
 env:
   # Where installed copies look for updates: this repository's latest published release, unless overridden.
   UPDATE_FEED_URL: ${{ vars.UPDATE_FEED_URL || format('https://github.com/{0}/releases/latest/download/', github.repository) }}
@@ -33,6 +37,9 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      # Stops here, before the slow build, if package.json's version was already released or is not the highest.
+      - name: Check the version is new
+        run: node scripts/check-release-version.mjs
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - run: pnpm test
@@ -66,6 +73,11 @@ jobs:
         with:
           name: installer
           path: release
+      # Again, now with a token that can see drafts: a second draft for the same version would be easy to mix up.
+      - name: Check the version has no release or draft yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/check-release-version.mjs --releases
       - name: Sign the update manifest
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}

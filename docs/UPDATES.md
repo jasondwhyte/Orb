@@ -45,7 +45,8 @@ can't sign in to a private one.
 
 ## Each release
 
-1. Raise `version` in `package.json` (plain `x.y.z`) and merge it.
+1. Raise `version` in `package.json` (plain `x.y.z`) and merge it. The workflow refuses to run for a version that is
+   already tagged, already has a release or draft, or isn't higher than every earlier one.
 2. Run **Actions > Direct-download release > Run workflow**. It builds and tests Orb, signs the manifest, and creates a
    **draft** release `v<version>` holding `Orb-Setup-<version>.exe` and `update.json`.
 3. Open the draft under *Releases*, check it, and press **Publish release**. Keep it marked as the latest release, and
