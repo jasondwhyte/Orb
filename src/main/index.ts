@@ -47,9 +47,11 @@ const startupTimer = new StartupTimer(app.getVersion(), process.getCreationTime(
 /** Leaves the last launch's timings beside the app's data, once the window is up and discovery is done. */
 function saveStartupTiming(): void {
   if (!startupTimer.has('windowShown', 'discoveryDone')) return;
-  // Not worth holding anything up for, or failing over.
+  // Not worth holding anything up for, or failing over. Renamed into place so a reader never sees half a file.
+  const file = path.join(app.getPath('userData'), 'startup-timing.json');
   void fs.promises
-    .writeFile(path.join(app.getPath('userData'), 'startup-timing.json'), JSON.stringify(startupTimer.report(), null, 2))
+    .writeFile(`${file}.tmp`, JSON.stringify(startupTimer.report(), null, 2))
+    .then(() => fs.promises.rename(`${file}.tmp`, file))
     .catch(() => undefined);
 }
 
@@ -461,8 +463,12 @@ app
         setupTray();
         startupTimer.mark('windowCreated');
       },
-      discover: () => observatory.initialize(),
+      discover: () => {
+        startupTimer.mark('discoveryStarted');
+        return observatory.initialize();
+      },
       onDiscoverError: (err) => {
+        startupTimer.mark('discoveryFailed');
         // Keep going: an empty observatory with a visible error beats one that never starts.
         alerts.emitEvent({
           severity: 'critical',

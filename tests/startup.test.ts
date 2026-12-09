@@ -77,6 +77,17 @@ describe('launch order', () => {
     expect(calls).toEqual(['window']);
   });
 
+  it('does not start monitoring when the app quits while discovery is finishing', async () => {
+    const discovery = deferred<void>();
+    let quitting = false;
+    const { calls, all } = steps({ discover: () => discovery.promise, isQuitting: () => quitting });
+    const background = runStartup(all);
+    quitting = true;
+    discovery.resolve();
+    await background;
+    expect(calls).toEqual(['window']);
+  });
+
   it('passes on an error from starting monitoring', async () => {
     const { all } = steps({
       startMonitoring: () => {
