@@ -107,7 +107,7 @@ pnpm run package:nsis
 pnpm run install:local
 ```
 
-This builds `release\Orb-Setup-0.1.0.exe` and installs **Orb** per-user into `%LOCALAPPDATA%\Programs\Orb\` with Start Menu & Desktop shortcuts and Windows Installed Apps uninstaller registration.
+This builds `release\Orb-Setup-<version>.exe` and installs **Orb** per-user into `%LOCALAPPDATA%\Programs\Orb\` with Start Menu & Desktop shortcuts and Windows Installed Apps uninstaller registration.
 
 ### Silent updates
 
