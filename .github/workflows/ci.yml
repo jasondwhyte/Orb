@@ -59,11 +59,20 @@ jobs:
       - name: Smoke-launch packaged app
         shell: pwsh
         run: |
+          # Orb writes how long each launch step took once its window is up and discovery has finished.
+          $timing = Join-Path $env:APPDATA 'orb-network-observatory\startup-timing.json'
+          Remove-Item $timing -ErrorAction SilentlyContinue
           $p = Start-Process -FilePath "release\win-unpacked\Orb.exe" -PassThru
           Start-Sleep -Seconds 12
           if ($p.HasExited) { throw "Orb exited during startup with code $($p.ExitCode)" }
+          for ($i = 0; $i -lt 30 -and -not (Test-Path $timing); $i++) { Start-Sleep -Seconds 1 }
           Stop-Process -Id $p.Id -Force
           Get-Process -Name OrbEngine -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not (Test-Path $timing)) { throw 'Orb did not finish starting within 42 s (no startup-timing.json)' }
+          Get-Content $timing
+          $marks = (Get-Content $timing -Raw | ConvertFrom-Json).marks
+          # A loose ceiling for a shared runner; a launch that waits on the network again blows well past it.
+          if ($marks.windowShown -gt 10000) { throw "The window took $($marks.windowShown) ms to appear (limit 10000)" }
       # Silent updates, for real: install the direct-download build, publish a newer one on a local feed, and
       # check the app updates itself without showing anything, both when it is closed and at the next launch.
       - name: Silent update end to end

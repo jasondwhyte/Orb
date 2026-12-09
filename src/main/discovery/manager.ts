@@ -32,7 +32,7 @@ import { discoverMdns } from './mdns';
 import { discoverSsdp } from './ssdp';
 import { probeNetbios, reverseDnsLookup } from './netbios';
 import { PORT_PRESETS, scanHostPorts } from './ports';
-import { discoverTailscalePeers } from './tailscale';
+import { discoverTailscalePeers, type TailscaleStatusSnapshot } from './tailscale';
 
 const NETWORK_PALETTE = ['#22d3a7', '#38bdf8', '#a78bfa', '#f59e0b', '#fb7185', '#34d399', '#60a5fa', '#c084fc'];
 
@@ -197,8 +197,10 @@ export class ObservatoryManager {
   }
 
   public async initialize(): Promise<void> {
+    // Tailscale is asked while the engine does its first read, instead of after it: both can be slow at launch.
+    const tailscale = discoverTailscalePeers();
     await this.refreshAdapters(true);
-    await this.syncSystemNetworks();
+    await this.syncSystemNetworks(tailscale);
     this.initialized = true;
 
     // Poll Windows NIC TX/RX counters every 2 seconds
@@ -286,18 +288,18 @@ export class ObservatoryManager {
     }
   }
 
-  private async syncSystemNetworks(): Promise<void> {
+  private async syncSystemNetworks(tailscale?: Promise<TailscaleStatusSnapshot>): Promise<void> {
     if (this.syncing) return;
     this.syncing = true;
     try {
-      await this.syncSystemNetworksInner();
+      await this.syncSystemNetworksInner(tailscale);
     } finally {
       this.syncing = false;
     }
   }
 
-  private async syncSystemNetworksInner(): Promise<void> {
-    const tsSnap = await discoverTailscalePeers();
+  private async syncSystemNetworksInner(tailscale?: Promise<TailscaleStatusSnapshot>): Promise<void> {
+    const tsSnap = await (tailscale ?? discoverTailscalePeers());
     this.tailscaleAvailable = tsSnap.available;
     this.tailscaleError = tsSnap.error;
 

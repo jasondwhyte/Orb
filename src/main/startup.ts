@@ -1,0 +1,71 @@
+/**
+ * The order things happen in at launch. The window opens on what is already saved; reading the adapters,
+ * asking Tailscale and reading the ARP cache can take seconds (a cold engine, a slow Tailscale service), so
+ * that runs behind the open window and the window is told when it lands.
+ */
+
+export interface StartupSteps {
+  /** Opens the window and tray from saved state. Must not wait for the network. */
+  openWindow: () => void;
+  /** Reads adapters, Tailscale and the ARP cache. May take seconds. */
+  discover: () => Promise<void>;
+  /** Discovery failed; the app carries on with what it has. */
+  onDiscoverError: (err: unknown) => void;
+  /** Starts probing and the other background work that needs to know which adapters are up. */
+  startMonitoring: () => void;
+  /** True once the app is on its way out, after which nothing more may start. */
+  isQuitting: () => boolean;
+}
+
+/**
+ * Opens the window straight away and returns a promise for the background work. A failed discovery is
+ * handed to onDiscoverError and does not reject it; only an error from one of the other steps does.
+ * Monitoring waits for discovery: until the adapters are known, a host behind an adapter that is down
+ * would be probed and reported offline.
+ */
+export function runStartup(steps: StartupSteps): Promise<void> {
+  steps.openWindow();
+  return (async () => {
+    try {
+      await steps.discover();
+    } catch (err) {
+      if (steps.isQuitting()) return;
+      steps.onDiscoverError(err);
+    }
+    if (steps.isQuitting()) return;
+    steps.startMonitoring();
+  })();
+}
+
+export interface StartupTiming {
+  version: string;
+  /** When the process was created, as an ISO date. */
+  startedAt: string;
+  /** Milliseconds from process creation to each step, in the order they happened. */
+  marks: Record<string, number>;
+}
+
+/** Records how long after process creation each startup step happened, so a slow launch can be explained. */
+export class StartupTimer {
+  private readonly marks: Record<string, number> = {};
+
+  constructor(
+    private readonly version: string,
+    private readonly processStartMs: number,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** Notes that a step has happened. Only the first time counts. */
+  public mark(name: string): void {
+    if (name in this.marks) return;
+    this.marks[name] = Math.max(0, Math.round(this.now() - this.processStartMs));
+  }
+
+  public has(...names: string[]): boolean {
+    return names.every((n) => n in this.marks);
+  }
+
+  public report(): StartupTiming {
+    return { version: this.version, startedAt: new Date(this.processStartMs).toISOString(), marks: { ...this.marks } };
+  }
+}
