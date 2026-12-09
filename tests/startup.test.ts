@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { StartupTimer, runStartup, type StartupSteps } from '../src/main/startup';
-import { createHarness, makeAdapter } from './helpers/harness';
+import { OFFLINE_DISCOVERY, createHarness, makeAdapter } from './helpers/harness';
+import { ObservatoryManager } from '../src/main/discovery/manager';
+import type { NativeBridge } from '../src/main/nativeBridge';
 import type { TailscaleStatusSnapshot } from '../src/main/discovery/tailscale';
 
 const tailscale = vi.hoisted(() => ({ discover: vi.fn() }));
@@ -128,6 +130,72 @@ describe('discovery at launch', () => {
       expect(h.observatory.getNetworks().map((n) => n.cidr)).toContain('192.168.1.0/24');
       // Asked once at launch, not a second time for the same answer.
       expect(tailscale.discover).toHaveBeenCalledTimes(1);
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('a sweep asked for while Orb is still starting', () => {
+  // Review finding on PR 4: with the window open before discovery, "Sweep All" could run on the adapter
+  // address saved by the previous session.
+  it('waits for the adapters to be read, then uses the address the PC has now', async () => {
+    const h = createHarness();
+    try {
+      tailscale.discover.mockResolvedValue(NO_TAILSCALE);
+      // Last session: the PC was 192.168.1.10.
+      h.native.interfaces = [makeAdapter({ address: '192.168.1.10', cidr: '192.168.1.0/24' })];
+      await h.observatory.initialize();
+      h.observatory.stop();
+
+      // This session: the address changed while Orb was closed, and the engine is slow to say so.
+      const sweepSources: Array<string | undefined> = [];
+      const arpSweep = h.native.arpSweep.bind(h.native);
+      h.native.arpSweep = async (params: { ips: string[]; sourceIp?: string }) => {
+        sweepSources.push(params.sourceIp);
+        return arpSweep(params);
+      };
+      const adapters = deferred<void>();
+      const readInterfaces = h.native.getInterfaces.bind(h.native);
+      h.native.interfaces = [makeAdapter({ address: '192.168.1.77', cidr: '192.168.1.0/24' })];
+      h.native.getInterfaces = async () => {
+        await adapters.promise;
+        return readInterfaces();
+      };
+      const relaunched = new ObservatoryManager(
+        h.native as unknown as NativeBridge,
+        h.db,
+        h.alerts,
+        () => {},
+        () => {},
+      );
+      try {
+        const started = relaunched.initialize();
+        const sweep = relaunched.scanAllNetworks(OFFLINE_DISCOVERY);
+        await new Promise((r) => setTimeout(r, 30));
+        expect(sweepSources).toEqual([]);
+        expect(h.native.pingBatchSizes).toEqual([]);
+        expect(relaunched.getNetworks().every((n) => n.scanStatus !== 'scanning')).toBe(true);
+
+        adapters.resolve();
+        await started;
+        await sweep;
+        expect(sweepSources.length).toBeGreaterThan(0);
+        expect(new Set(sweepSources)).toEqual(new Set(['192.168.1.77']));
+      } finally {
+        relaunched.stop();
+      }
+    } finally {
+      h.close();
+    }
+  });
+
+  it('does not hold a sweep back once startup is over, even if it failed', async () => {
+    const h = createHarness();
+    try {
+      tailscale.discover.mockRejectedValue(new Error('tailscale broke'));
+      await expect(h.observatory.initialize()).rejects.toThrow('tailscale broke');
+      await h.observatory.scanAllNetworks(OFFLINE_DISCOVERY);
     } finally {
       h.close();
     }

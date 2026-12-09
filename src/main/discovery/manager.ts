@@ -119,6 +119,11 @@ export class ObservatoryManager {
   /** True once the engine has answered an adapter read; an empty signature alone can't tell "not read yet" from "no usable adapter". */
   private adaptersRead = false;
   private initialized = false;
+  /**
+   * The first adapter read and network sync of this run, while it is under way. The window is open by then, so
+   * a sweep can be asked for before it is done; it waits here, or it would use the addresses saved last time.
+   */
+  private startupSync: Promise<void> | null = null;
   private syncing = false;
   private limitWarned = new Set<string>();
   private cancelRequested = new Set<string>();
@@ -199,8 +204,13 @@ export class ObservatoryManager {
   public async initialize(): Promise<void> {
     // Tailscale is asked while the engine does its first read, instead of after it: both can be slow at launch.
     const tailscale = discoverTailscalePeers();
-    await this.refreshAdapters(true);
-    await this.syncSystemNetworks(tailscale);
+    const firstSync = (async () => {
+      await this.refreshAdapters(true);
+      await this.syncSystemNetworks(tailscale);
+    })();
+    // Whether or not it worked: a sweep only has to wait until the adapters have been looked at.
+    this.startupSync = firstSync.catch(() => undefined);
+    await firstSync;
     this.initialized = true;
 
     // Poll Windows NIC TX/RX counters every 2 seconds
@@ -1101,6 +1111,7 @@ export class ObservatoryManager {
   }
 
   public async scanNetwork(networkId: string, optionsOverride?: Partial<DiscoveryOptions>): Promise<ScanResult> {
+    if (this.startupSync) await this.startupSync;
     const net = this.networks.get(networkId);
     if (!net) return { foundCount: 0, newCount: 0 };
     if (net.scanStatus === 'scanning') return { foundCount: 0, newCount: 0 };
@@ -1594,6 +1605,7 @@ export class ObservatoryManager {
   }
 
   public async scanAllNetworks(optionsOverride?: Partial<DiscoveryOptions>): Promise<void> {
+    if (this.startupSync) await this.startupSync;
     const enabledNets = Array.from(this.networks.values()).filter((n) => n.enabled);
     await Promise.all(enabledNets.map((n) => this.scanNetwork(n.id, optionsOverride).catch(() => {})));
   }
