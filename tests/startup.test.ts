@@ -240,6 +240,15 @@ describe('StartupTimer', () => {
     expect(timer.report().stalls).toEqual([{ atMs: 620, forMs: 20_000 }]);
   });
 
+  it('counts a block between the very first beat and the next one', () => {
+    let now = 100;
+    const timer = new StartupTimer('1.2.3', 0, () => now);
+    timer.beat(50);
+    now += 20_000;
+    timer.beat(50);
+    expect(timer.report().stalls).toEqual([{ atMs: 100, forMs: 20_000 }]);
+  });
+
   it('keeps notes with the time they were made', () => {
     let now = 0;
     const timer = new StartupTimer('1.2.3', 0, () => now);

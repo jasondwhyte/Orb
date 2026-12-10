@@ -68,6 +68,8 @@ function writeStartupTiming(): void {
  * graphics or page process that dies. Writes the finished picture once the watch is over.
  */
 function watchStartup(): void {
+  // The first beat is taken now, so that a launch step that blocks before the timer first fires still counts.
+  startupTimer.beat(STARTUP_BEAT_MS);
   const beat = setInterval(() => startupTimer.beat(STARTUP_BEAT_MS), STARTUP_BEAT_MS);
   app.on('child-process-gone', (_event, details) => {
     startupTimer.note(`${details.type} process gone: ${details.reason} (exit code ${details.exitCode})`);
