@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { StartupTimer, runStartup, type StartupSteps } from '../src/main/startup';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { StartupTimer, runStartup, saveReportFile, type StartupSteps } from '../src/main/startup';
 import { OFFLINE_DISCOVERY, createHarness, makeAdapter } from './helpers/harness';
 import { ObservatoryManager } from '../src/main/discovery/manager';
 import type { NativeBridge } from '../src/main/nativeBridge';
@@ -217,6 +220,71 @@ describe('StartupTimer', () => {
       version: '1.2.3',
       startedAt: new Date(1_000).toISOString(),
       marks: { windowShown: 450, discoveryDone: 8_000 },
+      stalls: [],
+      notes: [],
     });
+  });
+
+  // Jason's 22 s launch was mostly a blank window, which the step times alone cannot explain.
+  it('records when the main thread stopped answering, and for how long', () => {
+    let now = 5_000;
+    const timer = new StartupTimer('1.2.3', 5_000, () => now);
+    for (let i = 0; i < 10; i++) {
+      timer.beat(50);
+      now += 50;
+    }
+    // A slightly late beat is normal; a 20 s gap is the app being stuck.
+    now += 120;
+    timer.beat(50);
+    now += 20_000;
+    timer.beat(50);
+    now += 50;
+    timer.beat(50);
+    expect(timer.report().stalls).toEqual([{ atMs: 620, forMs: 20_000 }]);
+  });
+
+  it('counts a block between the very first beat and the next one', () => {
+    let now = 100;
+    const timer = new StartupTimer('1.2.3', 0, () => now);
+    timer.beat(50);
+    now += 20_000;
+    timer.beat(50);
+    expect(timer.report().stalls).toEqual([{ atMs: 100, forMs: 20_000 }]);
+  });
+
+  it('keeps notes with the time they were made', () => {
+    let now = 0;
+    const timer = new StartupTimer('1.2.3', 0, () => now);
+    now = 1_234;
+    timer.note('GPU process gone: crashed (exit code 5)');
+    expect(timer.report().notes).toEqual(['1234 ms: GPU process gone: crashed (exit code 5)']);
+  });
+});
+
+describe('saving the timing report', () => {
+  // Review finding on PR 6: writing straight over the file left broken JSON behind when the write failed.
+  it('keeps the previous report when the new one cannot be written', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orb-timing-'));
+    try {
+      const file = path.join(dir, 'startup-timing.json');
+      expect(saveReportFile(file, { run: 1 })).toBe(true);
+
+      const diskFull = {
+        ...fs,
+        writeFileSync: (target: fs.PathOrFileDescriptor) => {
+          // Half a report reaches the disk, then the write fails.
+          fs.writeFileSync(target, '{"run": 2, "ma');
+          throw new Error('ENOSPC: no space left on device');
+        },
+      };
+      expect(saveReportFile(file, { run: 2 }, diskFull)).toBe(false);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ run: 1 });
+      expect(fs.readdirSync(dir)).toEqual(['startup-timing.json']);
+
+      expect(saveReportFile(file, { run: 3 })).toBe(true);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ run: 3 });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

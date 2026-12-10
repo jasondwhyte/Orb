@@ -74,6 +74,7 @@ jobs:
           $marks = (Get-Content $timing -Raw | ConvertFrom-Json).marks
           $order = @($marks.PSObject.Properties.Name)
           if ($marks.windowShown -isnot [ValueType]) { throw 'startup-timing.json has no windowShown time' }
+          if ($marks.discoveryDone -isnot [ValueType]) { throw 'Orb had not finished network discovery when the timing file was read' }
           # The marks are listed in the order they happened: the window must be opened before discovery begins,
           # not after it has finished.
           $window = $order.IndexOf('windowCreated')

@@ -14,7 +14,7 @@ import { registerIpcHandlers } from './ipc';
 import { launchDetached } from './updater/launch';
 import { isPerUserInstall, isProcessRunning } from './updater/windows';
 import { Updater, parseUpdateConfig, resolveUpdateChannel } from './updater/updater';
-import { StartupTimer, runStartup } from './startup';
+import { StartupTimer, runStartup, saveReportFile } from './startup';
 import { createRendererUrlCheck, hardenSession, installAppHardening, isTrustedIpcSender } from './security';
 
 // Single instance lock on Windows
@@ -44,15 +44,51 @@ let updater: Updater;
 // When each launch step happened, counted from the creation of the process (so it includes loading Electron).
 const startupTimer = new StartupTimer(app.getVersion(), process.getCreationTime() ?? Date.now());
 
+/** How long after launch the main thread is watched for stalls and the timing file is kept up to date. */
+const STARTUP_WATCH_MS = 45_000;
+const STARTUP_BEAT_MS = 50;
+
 /** Leaves the last launch's timings beside the app's data, once the window is up and discovery is done. */
 function saveStartupTiming(): void {
   if (!startupTimer.has('windowShown', 'discoveryDone')) return;
-  // Not worth holding anything up for, or failing over. Renamed into place so a reader never sees half a file.
-  const file = path.join(app.getPath('userData'), 'startup-timing.json');
-  void fs.promises
-    .writeFile(`${file}.tmp`, JSON.stringify(startupTimer.report(), null, 2))
-    .then(() => fs.promises.rename(`${file}.tmp`, file))
-    .catch(() => undefined);
+  writeStartupTiming();
+}
+
+/** Not worth holding anything up for, or failing over, so a report that can't be saved is simply skipped. */
+function writeStartupTiming(): void {
+  saveReportFile(path.join(app.getPath('userData'), 'startup-timing.json'), startupTimer.report());
+}
+
+/**
+ * Watches the launch for the things that leave a window blank: a main thread that stops answering, and a
+ * graphics or page process that dies. Writes the finished picture once the watch is over.
+ */
+function watchStartup(): void {
+  // The first beat is taken now, so that a launch step that blocks before the timer first fires still counts.
+  startupTimer.beat(STARTUP_BEAT_MS);
+  const beat = setInterval(() => startupTimer.beat(STARTUP_BEAT_MS), STARTUP_BEAT_MS);
+  app.on('child-process-gone', (_event, details) => {
+    startupTimer.note(`${details.type} process gone: ${details.reason} (exit code ${details.exitCode})`);
+  });
+  app.on('render-process-gone', (_event, _contents, details) => {
+    startupTimer.note(`page process gone: ${details.reason} (exit code ${details.exitCode})`);
+  });
+  let finished = false;
+  // Closing Orb before the watch is over still leaves what was seen so far.
+  app.once('before-quit', () => {
+    if (!finished) writeStartupTiming();
+  });
+  setTimeout(() => {
+    finished = true;
+    clearInterval(beat);
+    try {
+      const gpu = app.getGPUFeatureStatus();
+      startupTimer.note(`graphics: compositing ${gpu.gpu_compositing}, rasterization ${gpu.rasterization}, webgl ${gpu.webgl}`);
+    } catch {
+      // The report is still worth having without it.
+    }
+    writeStartupTiming();
+  }, STARTUP_WATCH_MS).unref();
 }
 
 /** The update feed and signing key a release build writes into package.json; absent in other builds. */
@@ -187,6 +223,9 @@ function createMainWindow(): BrowserWindow {
     saveStartupTiming();
   });
 
+  win.webContents.once('dom-ready', () => startupTimer.mark('pageDomReady'));
+  win.webContents.once('did-finish-load', () => startupTimer.mark('pageLoaded'));
+
   win.on('close', (e) => {
     if (!isQuitting && observatory?.getSettings().minimizeToTray) {
       e.preventDefault();
@@ -319,6 +358,7 @@ app
     // waiting update, which would close the copy that is in use.
     if (!gotLock) return;
     startupTimer.mark('appReady');
+    watchStartup();
     hardenSession(session.defaultSession);
     const dataDir = path.join(app.getPath('userData'), 'data');
     db = new OrbDatabase(dataDir);
@@ -331,6 +371,7 @@ app
       app.quit();
       return;
     }
+    startupTimer.mark('pendingUpdateChecked');
 
     native = new NativeBridge();
     // start() records a failure instead of throwing, so the window still opens and can explain it.
@@ -413,7 +454,11 @@ app
       observatory,
       scheduler,
       tracer,
-      getBootstrap,
+      getBootstrap: () => {
+        // The first request comes from the page once its script is running; the answer is what it draws.
+        startupTimer.mark('firstStateRequested');
+        return getBootstrap();
+      },
       broadcastState: (reason) => broadcast('orb:state:sync', { reason, state: getBootstrap() }),
       updater: {
         check: () => updater.checkNow({ force: true }),
@@ -489,6 +534,7 @@ app
         }, 2000);
 
         updater.start();
+        startupTimer.mark('updaterStarted');
       },
       isQuitting: () => isQuitting,
     });
