@@ -54,13 +54,16 @@ function saveStartupTiming(): void {
   writeStartupTiming();
 }
 
+/**
+ * Written in one go and without waiting, so the file never holds half a report or an older one that finished
+ * writing late, and a report written as Orb quits is on disk before the process ends. It is a few hundred bytes.
+ */
 function writeStartupTiming(): void {
-  // Not worth holding anything up for, or failing over. Renamed into place so a reader never sees half a file.
-  const file = path.join(app.getPath('userData'), 'startup-timing.json');
-  void fs.promises
-    .writeFile(`${file}.tmp`, JSON.stringify(startupTimer.report(), null, 2))
-    .then(() => fs.promises.rename(`${file}.tmp`, file))
-    .catch(() => undefined);
+  try {
+    fs.writeFileSync(path.join(app.getPath('userData'), 'startup-timing.json'), JSON.stringify(startupTimer.report(), null, 2));
+  } catch {
+    // Not worth holding anything up for, or failing over.
+  }
 }
 
 /**
@@ -80,12 +83,7 @@ function watchStartup(): void {
   let finished = false;
   // Closing Orb before the watch is over still leaves what was seen so far.
   app.once('before-quit', () => {
-    if (finished) return;
-    try {
-      fs.writeFileSync(path.join(app.getPath('userData'), 'startup-timing.json'), JSON.stringify(startupTimer.report(), null, 2));
-    } catch {
-      // Not worth failing a quit over.
-    }
+    if (!finished) writeStartupTiming();
   });
   setTimeout(() => {
     finished = true;
