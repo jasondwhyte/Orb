@@ -217,6 +217,34 @@ describe('StartupTimer', () => {
       version: '1.2.3',
       startedAt: new Date(1_000).toISOString(),
       marks: { windowShown: 450, discoveryDone: 8_000 },
+      stalls: [],
+      notes: [],
     });
+  });
+
+  // Jason's 22 s launch was mostly a blank window, which the step times alone cannot explain.
+  it('records when the main thread stopped answering, and for how long', () => {
+    let now = 5_000;
+    const timer = new StartupTimer('1.2.3', 5_000, () => now);
+    for (let i = 0; i < 10; i++) {
+      timer.beat(50);
+      now += 50;
+    }
+    // A slightly late beat is normal; a 20 s gap is the app being stuck.
+    now += 120;
+    timer.beat(50);
+    now += 20_000;
+    timer.beat(50);
+    now += 50;
+    timer.beat(50);
+    expect(timer.report().stalls).toEqual([{ atMs: 620, forMs: 20_000 }]);
+  });
+
+  it('keeps notes with the time they were made', () => {
+    let now = 0;
+    const timer = new StartupTimer('1.2.3', 0, () => now);
+    now = 1_234;
+    timer.note('GPU process gone: crashed (exit code 5)');
+    expect(timer.report().notes).toEqual(['1234 ms: GPU process gone: crashed (exit code 5)']);
   });
 });

@@ -43,11 +43,21 @@ export interface StartupTiming {
   startedAt: string;
   /** Milliseconds from process creation to each step, in the order they happened. */
   marks: Record<string, number>;
+  /** Times the app's main thread stopped answering: when it stopped (ms from process creation) and for how long. */
+  stalls: Array<{ atMs: number; forMs: number }>;
+  /** Anything else worth knowing about this launch, such as a graphics process that crashed. */
+  notes: string[];
 }
+
+const MAX_STALLS = 50;
+const MAX_NOTES = 50;
 
 /** Records how long after process creation each startup step happened, so a slow launch can be explained. */
 export class StartupTimer {
   private readonly marks: Record<string, number> = {};
+  private readonly stalls: StartupTiming['stalls'] = [];
+  private readonly notes: string[] = [];
+  private lastBeat: number | null = null;
 
   constructor(
     private readonly version: string,
@@ -65,7 +75,33 @@ export class StartupTimer {
     return names.every((n) => n in this.marks);
   }
 
+  /**
+   * Call on a short repeating timer. A beat that arrives much later than `everyMs` after the one before means
+   * the main thread was stuck in between, which is when a window stays blank; that gap is recorded as a stall.
+   */
+  public beat(everyMs: number, slackMs = 250): void {
+    const now = this.now();
+    if (this.lastBeat !== null) {
+      const late = now - this.lastBeat - everyMs;
+      if (late > slackMs && this.stalls.length < MAX_STALLS) {
+        this.stalls.push({ atMs: Math.max(0, Math.round(this.lastBeat - this.processStartMs)), forMs: Math.round(now - this.lastBeat) });
+      }
+    }
+    this.lastBeat = now;
+  }
+
+  /** Adds a line to the report, stamped with when it happened. */
+  public note(text: string): void {
+    if (this.notes.length < MAX_NOTES) this.notes.push(`${Math.max(0, Math.round(this.now() - this.processStartMs))} ms: ${text}`);
+  }
+
   public report(): StartupTiming {
-    return { version: this.version, startedAt: new Date(this.processStartMs).toISOString(), marks: { ...this.marks } };
+    return {
+      version: this.version,
+      startedAt: new Date(this.processStartMs).toISOString(),
+      marks: { ...this.marks },
+      stalls: this.stalls.map((s) => ({ ...s })),
+      notes: [...this.notes],
+    };
   }
 }
