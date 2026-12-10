@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { StartupTimer, runStartup, type StartupSteps } from '../src/main/startup';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { StartupTimer, runStartup, saveReportFile, type StartupSteps } from '../src/main/startup';
 import { OFFLINE_DISCOVERY, createHarness, makeAdapter } from './helpers/harness';
 import { ObservatoryManager } from '../src/main/discovery/manager';
 import type { NativeBridge } from '../src/main/nativeBridge';
@@ -255,5 +258,33 @@ describe('StartupTimer', () => {
     now = 1_234;
     timer.note('GPU process gone: crashed (exit code 5)');
     expect(timer.report().notes).toEqual(['1234 ms: GPU process gone: crashed (exit code 5)']);
+  });
+});
+
+describe('saving the timing report', () => {
+  // Review finding on PR 6: writing straight over the file left broken JSON behind when the write failed.
+  it('keeps the previous report when the new one cannot be written', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orb-timing-'));
+    try {
+      const file = path.join(dir, 'startup-timing.json');
+      expect(saveReportFile(file, { run: 1 })).toBe(true);
+
+      const diskFull = {
+        ...fs,
+        writeFileSync: (target: fs.PathOrFileDescriptor) => {
+          // Half a report reaches the disk, then the write fails.
+          fs.writeFileSync(target, '{"run": 2, "ma');
+          throw new Error('ENOSPC: no space left on device');
+        },
+      };
+      expect(saveReportFile(file, { run: 2 }, diskFull)).toBe(false);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ run: 1 });
+      expect(fs.readdirSync(dir)).toEqual(['startup-timing.json']);
+
+      expect(saveReportFile(file, { run: 3 })).toBe(true);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ run: 3 });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

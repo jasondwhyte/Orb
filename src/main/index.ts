@@ -14,7 +14,7 @@ import { registerIpcHandlers } from './ipc';
 import { launchDetached } from './updater/launch';
 import { isPerUserInstall, isProcessRunning } from './updater/windows';
 import { Updater, parseUpdateConfig, resolveUpdateChannel } from './updater/updater';
-import { StartupTimer, runStartup } from './startup';
+import { StartupTimer, runStartup, saveReportFile } from './startup';
 import { createRendererUrlCheck, hardenSession, installAppHardening, isTrustedIpcSender } from './security';
 
 // Single instance lock on Windows
@@ -54,16 +54,9 @@ function saveStartupTiming(): void {
   writeStartupTiming();
 }
 
-/**
- * Written in one go and without waiting, so the file never holds half a report or an older one that finished
- * writing late, and a report written as Orb quits is on disk before the process ends. It is a few hundred bytes.
- */
+/** Not worth holding anything up for, or failing over, so a report that can't be saved is simply skipped. */
 function writeStartupTiming(): void {
-  try {
-    fs.writeFileSync(path.join(app.getPath('userData'), 'startup-timing.json'), JSON.stringify(startupTimer.report(), null, 2));
-  } catch {
-    // Not worth holding anything up for, or failing over.
-  }
+  saveReportFile(path.join(app.getPath('userData'), 'startup-timing.json'), startupTimer.report());
 }
 
 /**

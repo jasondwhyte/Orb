@@ -3,6 +3,7 @@
  * asking Tailscale and reading the ARP cache can take seconds (a cold engine, a slow Tailscale service), so
  * that runs behind the open window and the window is told when it lands.
  */
+import fs from 'node:fs';
 
 export interface StartupSteps {
   /** Opens the window and tray from saved state. Must not wait for the network. */
@@ -35,6 +36,31 @@ export function runStartup(steps: StartupSteps): Promise<void> {
     if (steps.isQuitting()) return;
     steps.startMonitoring();
   })();
+}
+
+/**
+ * Saves a report in place of the one before it. The new text is written beside the file and moved over it only
+ * once it is complete, so a write that fails (a full disk, say) leaves the previous report readable. Synchronous,
+ * so a report saved as the app quits is on disk before the process ends. Returns whether it was saved.
+ */
+export function saveReportFile(
+  file: string,
+  report: unknown,
+  io: Pick<typeof fs, 'writeFileSync' | 'renameSync' | 'rmSync'> = fs,
+): boolean {
+  const tmp = `${file}.tmp`;
+  try {
+    io.writeFileSync(tmp, JSON.stringify(report, null, 2));
+    io.renameSync(tmp, file);
+    return true;
+  } catch {
+    try {
+      io.rmSync(tmp, { force: true });
+    } catch {
+      // Nothing more to do about a leftover temp file.
+    }
+    return false;
+  }
 }
 
 export interface StartupTiming {
