@@ -724,13 +724,17 @@ namespace Orb.Native
             return ExecuteSinglePing(target, sourceIp, timeoutMs, payloadSize, ttl, df, tos);
         }
 
+        // The pool is warmed to 128 threads and every request line needs one. A batch that takes more than a
+        // quarter of them at once could, with a few like it, leave none for the next request.
+        private const int PoolBatchLimit = 32;
+
         /// <summary>
         /// Runs body(0) .. body(count - 1), at most <paramref name="concurrency"/> at a time, and returns when all
         /// are done. Every request line is handled on a thread-pool thread, so work that has to wait its turn must
         /// not wait on one: a sweep of hundreds of addresses used to park a pool thread per queued address, and a
         /// monitoring ping that arrived meanwhile got no thread until the first round of pings had timed out.
-        /// When everything can start at once nothing waits, and the pool's ready threads are used. Otherwise the
-        /// calling thread and threads of this call's own take the items in turn.
+        /// A small batch that can start all at once uses the pool's ready threads, well short of exhausting them.
+        /// Anything larger runs on the calling thread and threads of this call's own, which take the items in turn.
         /// </summary>
         private static void RunBounded(int count, int concurrency, Action<int> body)
         {
@@ -741,7 +745,7 @@ namespace Orb.Native
                 return;
             }
 
-            if (count <= concurrency)
+            if (count <= concurrency && count <= PoolBatchLimit)
             {
                 var tasks = new Task[count];
                 for (int t = 0; t < count; t++)

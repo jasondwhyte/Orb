@@ -77,19 +77,17 @@ describe.skipIf(process.platform !== 'win32' || !fs.existsSync(ENGINE_EXE))('Nat
     expect(trace.reached).toBe(true);
   });
 
-  it('answers other requests at once while a large sweep is waiting on silent addresses', async () => {
-    // 400 addresses from the documentation ranges, which nothing answers, 32 at a time: several seconds of work.
-    // The engine used to park one thread-pool thread per queued address, which left no thread for the next
-    // request until the first round of pings had timed out: a monitoring ping sent during a sweep waited up to
-    // a whole ping timeout (a second here) at the start of every chunk.
-    const silent = [
-      ...Array.from({ length: 254 }, (_, i) => `192.0.2.${i + 1}`),
-      ...Array.from({ length: 146 }, (_, i) => `198.51.100.${i + 1}`),
-    ];
+  // Addresses from the documentation ranges, which nothing answers: each ping waits out its whole timeout.
+  const silentAddresses = (count: number) =>
+    Array.from({ length: count }, (_, i) => (i < 254 ? `192.0.2.${i + 1}` : `198.51.100.${i - 253}`));
+
+  /** Starts a sweep of silent addresses and, 100 ms into it, times a health check and a loopback ping. */
+  async function askDuringSweep(count: number, concurrency: number) {
+    const silent = silentAddresses(count);
     await bridge.health(); // the engine is up and warm before anything is timed
     const sweepStarted = Date.now();
     let sweepMs = 0;
-    const sweep = bridge.pingBatch({ targets: silent, timeoutMs: 1000, concurrency: 32 }).then((r) => {
+    const sweep = bridge.pingBatch({ targets: silent, timeoutMs: 1000, concurrency }).then((r) => {
       sweepMs = Date.now() - sweepStarted;
       return r;
     });
@@ -101,16 +99,31 @@ describe.skipIf(process.platform !== 'win32' || !fs.existsSync(ENGINE_EXE))('Nat
     const sweepStillRunning = sweepMs === 0;
 
     const results = await sweep;
-    console.log(`sweep of ${silent.length} took ${sweepMs} ms; a health check and a ping 100 ms into it took ${answeredMs} ms`);
+    console.log(
+      `sweep of ${count}, ${concurrency} at a time, took ${sweepMs} ms; a health check and a ping 100 ms into it took ${answeredMs} ms`,
+    );
     expect(health.pid).toBeGreaterThan(0);
     expect(lo.alive).toBe(true);
     // Every address gets exactly one result, in the order asked.
     expect(results.map((r) => r.target)).toEqual(silent);
     // If the runner's network refuses these addresses outright, the sweep is over too soon to show anything.
-    if (sweepMs > 3000) {
+    if (sweepMs > 800) {
       expect(sweepStillRunning).toBe(true);
       expect(answeredMs).toBeLessThan(500);
     }
+  }
+
+  it('answers other requests at once while a large sweep is waiting on silent addresses', async () => {
+    // 400 addresses, 32 at a time: several seconds of work. The engine used to park one thread-pool thread per
+    // queued address, which left no thread for the next request until the first round of pings had timed out:
+    // a monitoring ping sent during a sweep waited up to a whole ping timeout (a second here) per chunk.
+    await askDuringSweep(400, 32);
+  }, 60_000);
+
+  it('answers other requests at once during a sweep chunk that pings every address at the same time', async () => {
+    // Discovery sends 256 addresses a call, and the concurrency setting goes up to 256: nothing waits its turn,
+    // but 256 pings at once are still twice the threads the pool keeps ready.
+    await askDuringSweep(256, 256);
   }, 60_000);
 
   it('returns every result of a batch larger than its concurrency, each with its own id', async () => {
