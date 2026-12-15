@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHarness, makeAdapter, OFFLINE_DISCOVERY, type Harness } from './helpers/harness';
 import { SCAN_ADDRESS_LIMIT } from '../src/shared/cidr';
-import { MAX_IPV6_PER_HOST } from '../src/main/discovery/manager';
+import { MAX_IPV6_PER_HOST, ObservatoryManager } from '../src/main/discovery/manager';
 
 describe('ObservatoryManager discovery', () => {
   let h: Harness;
@@ -644,14 +644,34 @@ describe('ObservatoryManager discovery', () => {
     h.native.interfaces = [makeAdapter({ address: '192.168.1.77', cidr: '192.168.1.0/24' })];
     await h.observatory.refreshAdapters(true);
     await vi.waitFor(() => expect(h.observatory.getHost(host.id)!.probe.sourceIp).toBe('192.168.1.77'));
-    await vi.waitFor(() => expect(h.db.loadNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!.sourceIp).toBe('192.168.1.77'));
     expect(h.db.loadHosts().find((x) => x.id === host.id)!.probe.sourceIp).toBe('192.168.1.50');
+    // The network's saved address stays the old one until its devices are saved. If Orb closed now, the next
+    // launch would see the address change again and move the device then.
+    const savedNetwork = () => h.db.loadNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    expect(savedNetwork().sourceIp).toBe('192.168.1.50');
+    {
+      const relaunched = new ObservatoryManager(
+        h.native as never,
+        h.db,
+        h.alerts,
+        () => {},
+        () => {},
+      );
+      saveHost.mockRestore();
+      await relaunched.initialize();
+      relaunched.stop();
+      expect(h.db.loadHosts().find((x) => x.id === host.id)!.probe.sourceIp).toBe('192.168.1.77');
+      expect(savedNetwork().sourceIp).toBe('192.168.1.77');
+    }
+    // Put the disk back as the failed save left it, to follow the copy that stayed open.
+    h.db.saveHost({ ...h.observatory.getHost(host.id)!, probe: { ...host.probe, sourceIp: '192.168.1.50' } });
+    h.db.saveNetwork({ ...savedNetwork(), sourceIp: '192.168.1.50' });
 
-    // The network itself was saved, so only the device is behind. The next adapter read, with nothing changed, catches it up.
-    saveHost.mockRestore();
+    // The next adapter read, with nothing changed, catches both up.
     await vi.waitFor(async () => {
       await h.observatory.refreshAdapters(true);
       expect(h.db.loadHosts().find((x) => x.id === host.id)!.probe.sourceIp).toBe('192.168.1.77');
+      expect(savedNetwork().sourceIp).toBe('192.168.1.77');
     });
   });
 
@@ -677,13 +697,12 @@ describe('ObservatoryManager discovery', () => {
     try {
       h.native.interfaces = [makeAdapter({ address: '192.168.1.77', cidr: '192.168.1.0/24', gateways: ['192.168.1.1'] })];
       await h.observatory.refreshAdapters(true);
-      await vi.waitFor(() => expect(saveNetwork).toHaveBeenCalled());
       const sources = () =>
         h.observatory
           .getHosts()
           .filter((x) => x.networkId === net.id)
           .map((x) => x.probe.sourceIp);
-      expect(sources()).toEqual(['192.168.1.77', '192.168.1.77']);
+      await vi.waitFor(() => expect(sources()).toEqual(['192.168.1.77', '192.168.1.77']));
 
       // The disk recovers: the same adapter state, read again, is synced and saved this time.
       saveHost.mockRestore();

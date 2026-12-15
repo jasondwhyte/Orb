@@ -421,12 +421,28 @@ export class ObservatoryManager {
           existing.interfaceName = nic.name;
           changed = true;
         }
-        // Marked before the save, so a save that fails is repeated by the retry of this sync: by then the
-        // record in memory already matches the adapter and would not count as changed.
+        // Marked before the saves, so one that fails is repeated by the retry of this sync: by then the record in
+        // memory already matches the adapter and would not count as changed.
         if (changed) this.unsavedNetworks.add(id);
         if (this.unsavedNetworks.has(id)) {
-          this.db.saveNetwork(existing);
-          this.unsavedNetworks.delete(id);
+          // Devices first, and the network only once all of its devices are saved. The network's saved address is
+          // what a later launch compares the adapter with: while it still shows the old one, a launch after a
+          // failed save sees the change again and moves the devices that were left behind.
+          let devicesSaved = true;
+          for (const hostId of Array.from(this.unsavedHosts)) {
+            const host = this.hosts.get(hostId);
+            if (host && host.networkId !== id) continue;
+            try {
+              if (host) this.db.saveHost(host);
+              this.unsavedHosts.delete(hostId);
+            } catch {
+              devicesSaved = false;
+            }
+          }
+          if (devicesSaved) {
+            this.db.saveNetwork(existing);
+            this.unsavedNetworks.delete(id);
+          }
         }
       }
     }
@@ -493,20 +509,9 @@ export class ObservatoryManager {
     if (this.initialized) this.rebuildAutoScanTimers();
     this.onStateMutated('networks');
 
-    // Devices moved to a new source address above. A save that fails must not be left for the device's next
-    // probe: a device with monitoring off has none, and if Orb closed first, the next launch would load the old
-    // address beside a network that already shows the new one, which nothing would then repair. Forgetting
-    // the adapter signature has the next adapter read run this sync again.
-    for (const id of Array.from(this.unsavedHosts)) {
-      const host = this.hosts.get(id);
-      try {
-        if (host) this.db.saveHost(host);
-        this.unsavedHosts.delete(id);
-      } catch {
-        // kept for the retry
-      }
-    }
-    if (this.unsavedHosts.size > 0) this.adapterSignature = RETRY_SYNC;
+    // A save that failed above must not be left for the device's next probe: a device with monitoring off has
+    // none. Forgetting the adapter signature has the next adapter read run this sync again.
+    if (this.unsavedHosts.size > 0 || this.unsavedNetworks.size > 0) this.adapterSignature = RETRY_SYNC;
   }
 
   /**
