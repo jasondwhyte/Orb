@@ -166,7 +166,7 @@ export class OrbDatabase {
 
   private init(): void {
     try {
-      // Node 22 built-in SQLite (works in Electron 35+ & Node 22 without native ABI rebuilds!)
+      // Node's built-in SQLite (Node 22+, so Electron 35+): no native module to rebuild for Electron's ABI.
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const sqlite = require('node:sqlite') as { DatabaseSync: new (p: string) => SqliteDbLike };
       this.db = new sqlite.DatabaseSync(this.dbPath);
