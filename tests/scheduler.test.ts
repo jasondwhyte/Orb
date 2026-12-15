@@ -275,6 +275,55 @@ describe('MonitorScheduler + alert rules (fake engine, fake clock)', () => {
     expect(h.eventsOfKind('host_down')).toHaveLength(0);
   });
 
+  it('waits for a slow network sync before probing again back home, instead of probing from the address it left', async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24' })];
+    await h.observatory.initialize();
+    h.observatory.updateNetwork('net-wan', { enabled: false });
+    const net = h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    const { host } = h.observatory.upsertHost(net.id, '192.168.1.50', { discoveredBy: ['arp'] });
+    // Like the real engine: a ping sent from an address this PC does not have gets no answer.
+    const ping = h.native.pingBatch.bind(h.native);
+    const sources: string[] = [];
+    h.native.pingBatch = async (params) => {
+      const own = h.native.interfaces[0].ipv4[0].address;
+      const results = await ping(params);
+      return results.map((r, i) => {
+        const source = (params.targets[i] as { sourceIp?: string }).sourceIp;
+        if (source) sources.push(source);
+        return source && source !== own ? { ...r, alive: false, status: 'TimedOut', statusCode: 11010, rttMs: null } : r;
+      });
+    };
+    h.native.alive.add('192.168.1.50');
+    h.scheduler.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.observatory.getHost(host.id)!.status).toBe('online');
+
+    h.native.interfaces = [makeAdapter({ address: '10.0.0.5', cidr: '10.0.0.0/24' })];
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.observatory.getHost(host.id)!.probe.sourceIp).toBe('10.0.0.5');
+
+    // Home again, but the sync that moves the network back is held up (the Tailscale CLI can take 8 s).
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const manager = h.observatory as unknown as { syncSystemNetworksInner: (...args: unknown[]) => Promise<void> };
+    const sync = manager.syncSystemNetworksInner.bind(h.observatory);
+    manager.syncSystemNetworksInner = async (...args) => {
+      await held;
+      return sync(...args);
+    };
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24' })];
+    sources.length = 0;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(sources).not.toContain('10.0.0.5');
+    expect(h.observatory.getHost(host.id)!.status).toBe('unknown');
+
+    release();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.observatory.getHost(host.id)).toMatchObject({ status: 'online', probe: { sourceIp: '192.168.1.5' } });
+    expect(h.observatory.getHost(host.id)!.stats.lost).toBe(0);
+    expect(h.eventsOfKind('host_down')).toHaveLength(0);
+  });
+
   it('drops a ping that was in flight when the laptop joined another Wi-Fi', async () => {
     oneFailureAlerts();
     h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24' })];

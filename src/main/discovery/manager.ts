@@ -520,6 +520,13 @@ export class ObservatoryManager {
     if (this.unsavedHosts.size > 0 || this.unsavedNetworks.size > 0) this.adapterSignature = RETRY_SYNC;
   }
 
+  /** The address and range a network's adapter reports right now, when it is up and has one. */
+  private liveAdapterAddress(net: NetworkGroup): { address: string; cidr: string } | undefined {
+    if (!net.interfaceId || (net.kind !== 'local' && net.kind !== 'virtual')) return undefined;
+    const nic = this.adapters.find((a) => a.id === net.interfaceId);
+    return nic && nic.status === 'Up' ? usableIpv4(nic) : undefined;
+  }
+
   /**
    * A device left behind on a range its network's adapter is no longer on (see isHostAway in shared/away).
    * Judged against the range the adapter reports right now: the network record only catches up once a sync
@@ -527,9 +534,18 @@ export class ObservatoryManager {
    */
   public isHostAway(host: HostRecord, net: NetworkGroup | undefined): boolean {
     if (!net) return false;
-    const nic = net.interfaceId ? this.adapters.find((a) => a.id === net.interfaceId) : undefined;
-    const live = nic && nic.status === 'Up' && net.id !== 'net-tailscale' ? usableIpv4(nic)?.cidr : undefined;
-    return isHostAway(host, live && live !== net.cidr ? { ...net, cidr: live } : net);
+    const live = this.liveAdapterAddress(net);
+    return isHostAway(host, live && live.cidr !== net.cidr ? { ...net, cidr: live.cidr } : net);
+  }
+
+  /**
+   * True from the moment an adapter reports another address or range until the sync has moved its network, and
+   * the source address its devices probe from, to match. Probes sent in between leave from an address this PC
+   * no longer has and fail, so the scheduler holds the network's devices until the sync is through.
+   */
+  public isNetworkCatchingUp(net: NetworkGroup): boolean {
+    const live = this.liveAdapterAddress(net);
+    return Boolean(live && (live.cidr !== net.cidr || live.address !== net.sourceIp));
   }
 
   /** Records, once, whether a hand-added device was added inside its network's adapter range. True if it did. */

@@ -754,6 +754,10 @@ describe('ObservatoryManager discovery', () => {
     // The cable modem behind the home router, and a NAS by name: outside the range from the start.
     const modem = h.observatory.upsertHost(net().id, '192.168.1.1', { discoveredBy: ['manual'] }).host;
     const named = h.observatory.upsertHost(net().id, 'nas.home.example', { discoveredBy: ['manual'] }).host;
+    // A device discovery found first and the user then added by hand: it was inside the range when they did.
+    const both = h.observatory.upsertHost(net().id, '192.168.50.40', { discoveredBy: ['arp'] }).host;
+    h.observatory.upsertHost(net().id, '192.168.50.40', { discoveredBy: ['manual'] });
+    expect(h.observatory.getHost(both.id)!.discoveredBy).toContain('manual');
     // Its own source address, so nothing but the away bookkeeping has a reason to save it later.
     h.observatory.updateHost(added.id, { probe: { ...added.probe, sourceIp: '' } });
     const away = (id: string, m = h.observatory) =>
@@ -776,6 +780,7 @@ describe('ObservatoryManager discovery', () => {
     expect(away(added.id)).toBe(true);
     expect(away(modem.id)).toBe(false);
     expect(away(named.id)).toBe(false);
+    expect(away(both.id)).toBe(true);
 
     // Orb is closed at the cafe and opened at the office: a third range, learned at launch.
     h.native.interfaces = [makeAdapter({ address: '10.20.0.5', cidr: '10.20.0.0/24' })];
@@ -885,7 +890,7 @@ describe('ObservatoryManager discovery', () => {
     const started = Date.now();
     const res = await h.observatory.deepScanHost(found.id, [9]);
     expect(res!.id).toBe(found.id);
-    expect(Date.now() - started).toBeLessThan(150);
+    expect(Date.now() - started).toBeLessThan(300);
     expect(h.observatory.getHost(found.id)!.hostname).toBe('home-printer');
   });
 

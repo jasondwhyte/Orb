@@ -144,7 +144,9 @@ export class MonitorScheduler {
     const networks = this.observatory.getNetworks();
     const enabledNetIds = new Set(networks.filter((n) => n.enabled).map((n) => n.id));
     const netById = new Map(networks.map((n) => [n.id, n]));
-    const unreachableNetIds = new Set(networks.filter((n) => !this.observatory.isNetworkReachable(n)).map((n) => n.id));
+    const unreachableNetIds = new Set(
+      networks.filter((n) => !this.observatory.isNetworkReachable(n) || this.observatory.isNetworkCatchingUp(n)).map((n) => n.id),
+    );
 
     const dueIcmp: HostRecord[] = [];
     const dueOther: HostRecord[] = [];
@@ -152,8 +154,9 @@ export class MonitorScheduler {
     for (const h of hosts) {
       if (!h.monitoringEnabled || h.stale || !enabledNetIds.has(h.networkId)) continue;
       if (unreachableNetIds.has(h.networkId) || this.observatory.isHostAway(h, netById.get(h.networkId))) {
-        // The adapter for this network is down (laptop left the Wi-Fi, VPN disconnected), or it is up on another
-        // range than the one this device lives in (laptop joined a different Wi-Fi).
+        // The adapter for this network is down (laptop left the Wi-Fi, VPN disconnected), it has just changed
+        // address and the network has not caught up yet, or it is up on another range than the one this device
+        // lives in (laptop joined a different Wi-Fi).
         // Probing would only produce a burst of false "offline" alerts, so park the host.
         this.parkHost(h);
         continue;
@@ -278,7 +281,8 @@ export class MonitorScheduler {
     const host = this.observatory.getHost(hostId);
     if (!host || host.ip !== probedIp || host.stale || !host.monitoringEnabled) return undefined;
     const net = this.observatory.getNetworks().find((n) => n.id === host.networkId);
-    if (!net || !net.enabled || !this.observatory.isNetworkReachable(net) || this.observatory.isHostAway(host, net)) return undefined;
+    if (!net || !net.enabled || !this.observatory.isNetworkReachable(net) || this.observatory.isNetworkCatchingUp(net)) return undefined;
+    if (this.observatory.isHostAway(host, net)) return undefined;
     return host;
   }
 
