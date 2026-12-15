@@ -631,6 +631,30 @@ describe('ObservatoryManager discovery', () => {
     expect(h.db.loadHosts().find((x) => x.id === found.id)!.probe.sourceIp).toBe('192.168.1.77');
   });
 
+  it('saves a device whose save failed during an address change without waiting for its next probe', async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.50', cidr: '192.168.1.0/24' })];
+    h.native.arpTable = [{ ip: '192.168.1.10', mac: 'AA:AA:AA:00:00:10', interfaceIndex: 1, type: 'dynamic' }];
+    await h.observatory.initialize();
+    const host = h.observatory.getHosts().find((x) => x.ip === '192.168.1.10')!;
+    // Not monitored, so no probe result will ever save it.
+    host.monitoringEnabled = false;
+    const saveHost = vi.spyOn(h.db, 'saveHost').mockImplementation(() => {
+      throw new Error('database or disk is full');
+    });
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.77', cidr: '192.168.1.0/24' })];
+    await h.observatory.refreshAdapters(true);
+    await vi.waitFor(() => expect(h.observatory.getHost(host.id)!.probe.sourceIp).toBe('192.168.1.77'));
+    await vi.waitFor(() => expect(h.db.loadNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!.sourceIp).toBe('192.168.1.77'));
+    expect(h.db.loadHosts().find((x) => x.id === host.id)!.probe.sourceIp).toBe('192.168.1.50');
+
+    // The network itself was saved, so only the device is behind. The next adapter read, with nothing changed, catches it up.
+    saveHost.mockRestore();
+    await vi.waitFor(async () => {
+      await h.observatory.refreshAdapters(true);
+      expect(h.db.loadHosts().find((x) => x.id === host.id)!.probe.sourceIp).toBe('192.168.1.77');
+    });
+  });
+
   it('moves every device to the new address even when saving fails, and tries a failed sync again', async () => {
     h.native.interfaces = [makeAdapter({ address: '192.168.1.50', cidr: '192.168.1.0/24' })];
     h.native.arpTable = [
