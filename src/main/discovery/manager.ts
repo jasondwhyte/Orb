@@ -280,7 +280,9 @@ export class ObservatoryManager {
       // Pick up networks that appear while Orb is running (Wi-Fi join, VPN connect, dock).
       const signature = fresh
         .filter((n) => n.status === 'Up' && usableIpv4(n))
-        .map((n) => `${n.id}=${usableIpv4(n)!.cidr}`)
+        // The PC's own address and gateway count too: a new DHCP lease inside the same subnet changes neither
+        // the adapter nor its range, and the network must still learn the address it now probes from.
+        .map((n) => `${n.id}=${usableIpv4(n)!.cidr}@${usableIpv4(n)!.address}>${n.gateways[0] ?? ''}`)
         .sort()
         .join('|');
       const firstRead = !this.adaptersRead;
@@ -367,7 +369,26 @@ export class ObservatoryManager {
           changed = true;
         }
         if (existing.sourceIp !== v4.address) {
+          // This PC got a new address on the adapter (a new DHCP lease, another Wi-Fi). Devices found on the
+          // network probe from the network's address, so they move with it: probing from an address this PC no
+          // longer has fails every time, and every device on the network would read as offline.
+          const previous = existing.sourceIp;
           existing.sourceIp = v4.address;
+          if (previous) {
+            for (const h of this.hosts.values()) {
+              if (h.networkId === id && h.probe.sourceIp === previous) {
+                h.probe = { ...h.probe, sourceIp: v4.address };
+                this.db.saveHost(h);
+              }
+            }
+          }
+          changed = true;
+        }
+        // The adapter's range moves with it too (another Wi-Fi, a Hyper-V switch renumbered at reboot), or sweeps
+        // would keep covering the range it left. Tailscale's range is fixed.
+        if (!isTs && existing.cidr !== v4.cidr) {
+          existing.cidr = v4.cidr;
+          this.limitWarned.delete(id);
           changed = true;
         }
         const nextGw = nic.gateways[0] || existing.gatewayIp;
@@ -1440,9 +1461,8 @@ export class ObservatoryManager {
 
       // Merge all discovered hosts into inventory & fire discovery alerts
       ensureNotDeleted();
-      // If the user edited the network's targets or range while the sweep ran, keep only results still in its scope,
-      // or a target they just removed would come straight back. (An adapter network's narrowed sweep can fall outside
-      // its stored range after the adapter changes subnet, so results are only re-checked after an edit.)
+      // If the network's targets or range changed while the sweep ran (the user edited them, or the adapter moved
+      // to another subnet), keep only results still in its scope, or a target just removed would come straight back.
       if (`${net.cidr}|${JSON.stringify(net.customTargets ?? [])}` !== sweptScope) {
         const targetsNow = net.customTargets && net.customTargets.length > 0 ? new Set(net.customTargets) : null;
         const inScopeNow = (ip: string) => (targetsNow ? targetsNow.has(ip) : !net.cidr.includes('/') || ipInCidr(ip, net.cidr));
@@ -1606,7 +1626,10 @@ export class ObservatoryManager {
 
   public async scanAllNetworks(optionsOverride?: Partial<DiscoveryOptions>): Promise<void> {
     if (this.startupSync) await this.startupSync;
-    const enabledNets = Array.from(this.networks.values()).filter((n) => n.enabled);
+    // "Tailscale Mesh API" switched off (in the request, else in the saved defaults) leaves the tailnet out of a
+    // sweep of everything. Sweeping the Tailscale network by itself still works: that is asking for it by name.
+    const useTailscale = optionsOverride?.useTailscale ?? this.settings.discoveryDefaults.useTailscale;
+    const enabledNets = Array.from(this.networks.values()).filter((n) => n.enabled && (useTailscale || n.id !== 'net-tailscale'));
     await Promise.all(enabledNets.map((n) => this.scanNetwork(n.id, optionsOverride).catch(() => {})));
   }
 
