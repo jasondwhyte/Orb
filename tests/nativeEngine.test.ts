@@ -77,6 +77,71 @@ describe.skipIf(process.platform !== 'win32' || !fs.existsSync(ENGINE_EXE))('Nat
     expect(trace.reached).toBe(true);
   });
 
+  it('answers other requests at once while a large sweep is waiting on silent addresses', async () => {
+    // 400 addresses from the documentation ranges, which nothing answers, 32 at a time: several seconds of work.
+    // The engine used to park one thread-pool thread per queued address, which left no thread for the next
+    // request until the first round of pings had timed out: a monitoring ping sent during a sweep waited up to
+    // a whole ping timeout (a second here) at the start of every chunk.
+    const silent = [
+      ...Array.from({ length: 254 }, (_, i) => `192.0.2.${i + 1}`),
+      ...Array.from({ length: 146 }, (_, i) => `198.51.100.${i + 1}`),
+    ];
+    await bridge.health(); // the engine is up and warm before anything is timed
+    const sweepStarted = Date.now();
+    let sweepMs = 0;
+    const sweep = bridge.pingBatch({ targets: silent, timeoutMs: 1000, concurrency: 32 }).then((r) => {
+      sweepMs = Date.now() - sweepStarted;
+      return r;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    const asked = Date.now();
+    const [health, lo] = await Promise.all([bridge.health(), bridge.ping({ target: '127.0.0.1', timeoutMs: 1000 })]);
+    const answeredMs = Date.now() - asked;
+    const sweepStillRunning = sweepMs === 0;
+
+    const results = await sweep;
+    console.log(`sweep of ${silent.length} took ${sweepMs} ms; a health check and a ping 100 ms into it took ${answeredMs} ms`);
+    expect(health.pid).toBeGreaterThan(0);
+    expect(lo.alive).toBe(true);
+    // Every address gets exactly one result, in the order asked.
+    expect(results.map((r) => r.target)).toEqual(silent);
+    // If the runner's network refuses these addresses outright, the sweep is over too soon to show anything.
+    if (sweepMs > 3000) {
+      expect(sweepStillRunning).toBe(true);
+      expect(answeredMs).toBeLessThan(500);
+    }
+  }, 60_000);
+
+  it('returns every result of a batch larger than its concurrency, each with its own id', async () => {
+    const specs = Array.from({ length: 150 }, (_, i) => ({ id: `h${i}`, target: i % 2 === 0 ? '127.0.0.1' : '::1', timeoutMs: 1000 }));
+    const results = await bridge.pingBatch({ targets: specs, concurrency: 8 });
+    expect(results.map((r) => r.id)).toEqual(specs.map((s) => s.id));
+    expect(results.every((r) => r.alive)).toBe(true);
+    expect(results.filter((r) => r.resolvedIp === '::1')).toHaveLength(75);
+  });
+
+  it('resolves host names in a batch larger than its concurrency', async () => {
+    const targets = Array.from({ length: 12 }, () => 'localhost');
+    const results = await bridge.pingBatch({ targets, timeoutMs: 1000, concurrency: 4 });
+    expect(results).toHaveLength(12);
+    expect(results.every((r) => r.alive)).toBe(true);
+  });
+
+  it('sweeps more addresses for MACs than its concurrency, finding the gateway once', async () => {
+    const nics = (await bridge.getInterfaces()).filter((n) => n.status === 'Up');
+    const arp = await bridge.getArpTable();
+    const cached = new Set(arp.map((r) => r.ip));
+    const gateways = Array.from(new Set(nics.flatMap((n) => n.gateways))).filter((g) => cached.has(g));
+    // Entries that are not addresses are skipped, and the documentation range is off-link so it never answers.
+    const ips = [...gateways, '', 'not-an-ip', ...Array.from({ length: 10 }, (_, i) => `192.0.2.${i + 1}`)];
+    const found = await bridge.arpSweep({ ips, concurrency: 4 });
+    const foundIps = found.map((f) => f.ip);
+    expect(new Set(foundIps).size).toBe(foundIps.length);
+    for (const ip of foundIps) expect(gateways).toContain(ip);
+    for (const gw of gateways) expect(foundIps).toContain(gw);
+  }, 60_000);
+
   it('reads the neighbour cache with GetIpNetTable2, matching the IPv4 ARP table', async () => {
     // ARP first: an entry that appears in between only makes the second list longer.
     const arp = await bridge.getArpTable();
