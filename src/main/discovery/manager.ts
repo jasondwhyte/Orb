@@ -99,6 +99,9 @@ export function createDefaultProbe(settings: AppSettings, sourceIp?: string): Pr
   };
 }
 
+/** An adapter signature no real adapter list produces, so the next adapter read syncs the networks again. */
+const RETRY_SYNC = '\u0000retry';
+
 export class ObservatoryManager {
   private native: NativeBridge;
   private db: OrbDatabase;
@@ -127,6 +130,8 @@ export class ObservatoryManager {
   private syncing = false;
   /** Adapter networks changed in memory whose save has not gone through yet. */
   private unsavedNetworks = new Set<string>();
+  /** Devices moved to a new source address in memory whose save has not gone through yet. */
+  private unsavedHosts = new Set<string>();
   private limitWarned = new Set<string>();
   private cancelRequested = new Set<string>();
   private deepScans = new Map<string, Promise<HostRecord | null>>();
@@ -299,7 +304,7 @@ export class ObservatoryManager {
             // Nothing awaits this sync, so a failure is caught here; forgetting the signature makes the next
             // read (two seconds on) try again instead of leaving the networks as they were.
             void this.syncSystemNetworks().catch(() => {
-              this.adapterSignature = '\u0000retry';
+              this.adapterSignature = RETRY_SYNC;
             });
           }
         }
@@ -388,12 +393,9 @@ export class ObservatoryManager {
             for (const h of this.hosts.values()) {
               if (h.networkId === id && h.probe.sourceIp === previous) {
                 h.probe = { ...h.probe, sourceIp: v4.address };
-                try {
-                  this.db.saveHost(h);
-                } catch {
-                  // Probing uses the record in memory, so every device still moves to the new address. One that
-                  // could not be saved is saved with its next probe result.
-                }
+                // Probing uses the record in memory, so every device moves to the new address whether or not it
+                // can be saved right now. The saves are made, and repeated until they go through, further down.
+                this.unsavedHosts.add(h.id);
               }
             }
           }
@@ -490,6 +492,21 @@ export class ObservatoryManager {
     await this.seedFromArpAndTailscale(tsSnap);
     if (this.initialized) this.rebuildAutoScanTimers();
     this.onStateMutated('networks');
+
+    // Devices moved to a new source address above. A save that fails must not be left for the device's next
+    // probe: a device with monitoring off has none, and if Orb closed first, the next launch would load the old
+    // address beside a network that already shows the new one, which nothing would then repair. Forgetting
+    // the adapter signature has the next adapter read run this sync again.
+    for (const id of Array.from(this.unsavedHosts)) {
+      const host = this.hosts.get(id);
+      try {
+        if (host) this.db.saveHost(host);
+        this.unsavedHosts.delete(id);
+      } catch {
+        // kept for the retry
+      }
+    }
+    if (this.unsavedHosts.size > 0) this.adapterSignature = RETRY_SYNC;
   }
 
   /**
