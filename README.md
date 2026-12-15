@@ -31,7 +31,7 @@
 
 ### Prerequisites
 - Windows 10 or Windows 11 (x64) — uses built-in Windows `.NET Framework 4.x` `csc.exe` to compile the native Win32 probe engine automatically.
-- Node.js 22+ and `pnpm`
+- Node.js 22.12+ and `pnpm`
 
 ### Install & Run
 

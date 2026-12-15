@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { flipFuses, FuseV1Options, FuseVersion } from '@electron/fuses';
+import { flipFuses, FuseV1Options, FuseVersion, getCurrentFuseWire } from '@electron/fuses';
 // @ts-expect-error plain .mjs script without type declarations
 import { checkFuseWire, expectedFuses, FUSE_OFF, FUSE_ON } from '../scripts/check-fuses.mjs';
 
@@ -15,8 +15,9 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orb-fuses-'));
 /** A stand-in for Orb.exe: some bytes, then a V1 fuse wire with Electron's default fuse states. */
 function fakeElectron(name: string): string {
   // RunAsNode on, cookie encryption off, NODE_OPTIONS on, --inspect on, asar integrity off, load-only-asar off,
-  // browser V8 snapshot off, file:// privileges on: what an unflipped Electron 35 ships with.
-  const defaults = [FUSE_ON, FUSE_OFF, FUSE_ON, FUSE_ON, FUSE_OFF, FUSE_OFF, FUSE_OFF, FUSE_ON];
+  // browser V8 snapshot off, file:// privileges on, and a ninth fuse (on) that @electron/fuses 1.8 has no name
+  // for: the wire read from an unflipped Electron 45.7.0 binary.
+  const defaults = [FUSE_ON, FUSE_OFF, FUSE_ON, FUSE_ON, FUSE_OFF, FUSE_OFF, FUSE_OFF, FUSE_ON, FUSE_ON];
   const file = path.join(dir, name);
   fs.writeFileSync(
     file,
@@ -78,6 +79,14 @@ describe('Electron fuse check (CI gate for the packaged app)', () => {
     const { code, out } = runCheck(file);
     expect(out).toContain('All 5 fuses are set as package.json asks.');
     expect(code).toBe(0);
+  });
+
+  it('leaves a fuse it has no name for as the Electron binary shipped it', async () => {
+    const file = fakeElectron('ninth-fuse.exe');
+    await flipLikeElectronBuilder(file);
+    const wire = (await getCurrentFuseWire(file)) as unknown as Record<number, number>;
+    expect(wire[8]).toBe(FUSE_ON);
+    expect(wire[FuseV1Options.GrantFileProtocolExtraPrivileges]).toBe(FUSE_ON);
   });
 
   it('fails when a single fuse is wrong', async () => {
