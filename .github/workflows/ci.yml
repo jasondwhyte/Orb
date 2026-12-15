@@ -87,6 +87,13 @@ jobs:
       - name: Silent update end to end
         shell: pwsh
         run: ./scripts/update-e2e.ps1
+      # What a release does to people who have the app: install the latest published version, let it create its
+      # data, install this build over it, and check it starts with every network and device still there.
+      - name: Upgrade from the latest published release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/upgrade-from-release.ps1
       # The Store build is an unsigned .appx that Microsoft signs on submission. To prove it installs and runs,
       # build one with a throwaway publisher, sign it with a self-signed certificate trusted only on this runner,
       # install it, and launch it through its package identity.
