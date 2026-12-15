@@ -8,6 +8,13 @@ vi.mock('../src/main/monitoring/probes', async (importOriginal) => ({
   probeHttpTiming: vi.fn(),
 }));
 
+// These tests run on a fake clock, which cannot wait for a real process: with the real Tailscale CLI lookup a
+// network sync finishes whenever the operating system gets round to it (never, by the fake clock, on Windows).
+vi.mock('../src/main/discovery/tailscale', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/main/discovery/tailscale')>()),
+  discoverTailscalePeers: vi.fn(async () => ({ available: false, running: false, peers: [] })),
+}));
+
 describe('MonitorScheduler: results that arrive after the network went away', () => {
   let h: Harness;
 
