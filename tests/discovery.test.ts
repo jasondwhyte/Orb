@@ -745,6 +745,150 @@ describe('ObservatoryManager discovery', () => {
     expect(res.foundCount).toBe(2);
   });
 
+  it('counts devices of the range the adapter left as away, but not one added outside the range on purpose', async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.50.5', cidr: '192.168.50.0/24' })];
+    await h.observatory.initialize();
+    const net = () => h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    const found = h.observatory.upsertHost(net().id, '192.168.50.20', { discoveredBy: ['arp'] }).host;
+    const added = h.observatory.upsertHost(net().id, '192.168.50.30', { discoveredBy: ['manual'] }).host;
+    // The cable modem behind the home router, and a NAS by name: outside the range from the start.
+    const modem = h.observatory.upsertHost(net().id, '192.168.1.1', { discoveredBy: ['manual'] }).host;
+    const named = h.observatory.upsertHost(net().id, 'nas.home.example', { discoveredBy: ['manual'] }).host;
+    // Its own source address, so nothing but the away bookkeeping has a reason to save it later.
+    h.observatory.updateHost(added.id, { probe: { ...added.probe, sourceIp: '' } });
+    const away = (id: string, m = h.observatory) =>
+      m.isHostAway(
+        m.getHost(id)!,
+        m.getNetworks().find((n) => n.id === net().id),
+      );
+    for (const d of [found, added, modem, named]) expect(away(d.id)).toBe(false);
+    // Where each hand-added device was added is saved with it, so it survives a restart.
+    const saved = (id: string) => h.db.loadHosts().find((x) => x.id === id)!;
+    expect(saved(added.id).homeRange).toBe('192.168.50.0/24');
+    expect(saved(modem.id).homeRange).toBe('');
+    expect(saved(found.id).homeRange).toBeUndefined();
+
+    // A cafe whose range happens to hold the modem's address.
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.77', cidr: '192.168.1.0/24' })];
+    await h.observatory.refreshAdapters(true);
+    await vi.waitFor(() => expect(net().cidr).toBe('192.168.1.0/24'));
+    expect(away(found.id)).toBe(true);
+    expect(away(added.id)).toBe(true);
+    expect(away(modem.id)).toBe(false);
+    expect(away(named.id)).toBe(false);
+
+    // Orb is closed at the cafe and opened at the office: a third range, learned at launch.
+    h.native.interfaces = [makeAdapter({ address: '10.20.0.5', cidr: '10.20.0.0/24' })];
+    const relaunched = new ObservatoryManager(
+      h.native as never,
+      h.db,
+      h.alerts,
+      () => {},
+      () => {},
+    );
+    await relaunched.initialize();
+    try {
+      expect(relaunched.getNetworks().find((n) => n.id === net().id)!.cidr).toBe('10.20.0.0/24');
+      expect(away(found.id, relaunched)).toBe(true);
+      expect(away(added.id, relaunched)).toBe(true);
+      // Having been inside the cafe's range for a while does not make the modem one of the cafe's devices.
+      expect(away(modem.id, relaunched)).toBe(false);
+    } finally {
+      relaunched.stop();
+    }
+
+    // Home again: nothing is away, the modem included.
+    h.native.interfaces = [makeAdapter({ address: '192.168.50.5', cidr: '192.168.50.0/24' })];
+    await h.observatory.refreshAdapters(true);
+    await vi.waitFor(() => expect(net().cidr).toBe('192.168.50.0/24'));
+    for (const d of [found, added, modem, named]) expect(away(d.id)).toBe(false);
+  });
+
+  it('judges where a hand-added device from an older version belongs by the range Orb last ran on', async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.50.5', cidr: '192.168.50.0/24' })];
+    await h.observatory.initialize();
+    const netId = h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!.id;
+    const added = h.observatory.upsertHost(netId, '192.168.50.30', { discoveredBy: ['manual'] }).host;
+    const modem = h.observatory.upsertHost(netId, '192.168.1.1', { discoveredBy: ['manual'] }).host;
+    // As an older version saved them: no record of where they were added, and a source address of their own.
+    for (const d of [added, modem]) {
+      const legacy = { ...h.observatory.getHost(d.id)!, probe: { ...d.probe, sourceIp: '' } };
+      delete legacy.homeRange;
+      h.db.saveHost(legacy);
+    }
+    h.observatory.stop();
+
+    // The new version first starts at a cafe whose range holds the modem's address.
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.77', cidr: '192.168.1.0/24' })];
+    const upgraded = new ObservatoryManager(
+      h.native as never,
+      h.db,
+      h.alerts,
+      () => {},
+      () => {},
+    );
+    await upgraded.initialize();
+    try {
+      const net = upgraded.getNetworks().find((n) => n.id === netId)!;
+      expect(net.cidr).toBe('192.168.1.0/24');
+      expect(upgraded.isHostAway(upgraded.getHost(added.id)!, net)).toBe(true);
+      expect(upgraded.isHostAway(upgraded.getHost(modem.id)!, net)).toBe(false);
+      expect(h.db.loadHosts().find((x) => x.id === added.id)!.homeRange).toBe('192.168.50.0/24');
+      expect(h.db.loadHosts().find((x) => x.id === modem.id)!.homeRange).toBe('');
+    } finally {
+      upgraded.stop();
+    }
+  });
+
+  it('saves where an older hand-added device belongs even when nothing about the adapter changed', async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.50.5', cidr: '192.168.50.0/24' })];
+    await h.observatory.initialize();
+    const netId = h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!.id;
+    const added = h.observatory.upsertHost(netId, '192.168.50.30', { discoveredBy: ['manual'] }).host;
+    const legacy = { ...h.observatory.getHost(added.id)! };
+    delete legacy.homeRange;
+    h.db.saveHost(legacy);
+    h.observatory.stop();
+
+    const upgraded = new ObservatoryManager(
+      h.native as never,
+      h.db,
+      h.alerts,
+      () => {},
+      () => {},
+    );
+    await upgraded.initialize();
+    upgraded.stop();
+    expect(h.db.loadHosts().find((x) => x.id === added.id)!.homeRange).toBe('192.168.50.0/24');
+  });
+
+  it('counts a device as away as soon as the adapter reports another range, before the network record follows', async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.50.5', cidr: '192.168.50.0/24' })];
+    await h.observatory.initialize();
+    const net = h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    const found = h.observatory.upsertHost(net.id, '192.168.50.20', { discoveredBy: ['arp'] }).host;
+    // The adapter read lands; the sync that moves the network waits on the Tailscale CLI.
+    (h.observatory as unknown as { adapters: unknown }).adapters = [makeAdapter({ address: '10.0.0.5', cidr: '10.0.0.0/24' })];
+    expect(net.cidr).toBe('192.168.50.0/24');
+    expect(h.observatory.isHostAway(found, net)).toBe(true);
+  });
+
+  it('does not deep-scan a device left on a range the adapter is no longer on', async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.50.5', cidr: '192.168.50.0/24' })];
+    await h.observatory.initialize();
+    const net = () => h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    const found = h.observatory.upsertHost(net().id, '192.168.50.20', { hostname: 'home-printer', discoveredBy: ['arp'] }).host;
+    h.native.interfaces = [makeAdapter({ address: '10.0.0.5', cidr: '10.0.0.0/24' })];
+    await h.observatory.refreshAdapters(true);
+    await vi.waitFor(() => expect(net().cidr).toBe('10.0.0.0/24'));
+    // A scan that went ahead would wait out its port and name lookups (about half a second at least).
+    const started = Date.now();
+    const res = await h.observatory.deepScanHost(found.id, [9]);
+    expect(res!.id).toBe(found.id);
+    expect(Date.now() - started).toBeLessThan(150);
+    expect(h.observatory.getHost(found.id)!.hostname).toBe('home-printer');
+  });
+
   it('leaves the tailnet out of a sweep of everything when Tailscale is switched off in the sweep options', async () => {
     h.native.interfaces = [
       makeAdapter({ address: '192.168.1.50', cidr: '192.168.1.0/24' }),

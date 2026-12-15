@@ -172,6 +172,11 @@ export interface HostRecord {
   previousIps?: string[];
   /** Another device now uses this record's IP; it is not probed until its MAC shows up again. */
   stale?: boolean;
+  /**
+   * For a device added by hand: the adapter range it was added inside, or '' when it was added outside the range
+   * on purpose. Absent on devices found by discovery, and on hand-added ones saved before this was recorded.
+   */
+  homeRange?: string;
   vendor?: string;
   hostname?: string;
   alias?: string;

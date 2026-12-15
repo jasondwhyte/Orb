@@ -23,6 +23,7 @@ import {
   SCAN_ADDRESS_LIMIT,
   smartScanCidr,
 } from '../../shared/cidr';
+import { homeRangeFor, isHostAway } from '../../shared/away';
 import { inferDeviceClass, lookupVendor } from '../../shared/oui';
 import { ValidationError } from '../../shared/validation';
 import type { NativeBridge } from '../nativeBridge';
@@ -379,6 +380,11 @@ export class ObservatoryManager {
         // Keep dynamic interface IP / gateway fresh (and upgrade default Tailscale label once tailnet is known)
         const existing = this.networks.get(id)!;
         let changed = false;
+        // Hand-added devices saved before Orb recorded where they were added: judged once, against the range
+        // the network had when Orb last ran, before it follows the adapter anywhere else.
+        for (const h of this.hosts.values()) {
+          if (h.networkId === id && this.noteHomeRange(h, existing)) this.unsavedHosts.add(h.id);
+        }
         if (isTs && tsSnap.tailnetName && existing.name === 'Tailscale Mesh') {
           existing.name = `Tailscale (${tsSnap.tailnetName})`;
           changed = true;
@@ -424,7 +430,7 @@ export class ObservatoryManager {
         // Marked before the saves, so one that fails is repeated by the retry of this sync: by then the record in
         // memory already matches the adapter and would not count as changed.
         if (changed) this.unsavedNetworks.add(id);
-        if (this.unsavedNetworks.has(id)) {
+        if (this.unsavedNetworks.has(id) || this.unsavedHosts.size > 0) {
           // Devices first, and the network only once all of its devices are saved. The network's saved address is
           // what a later launch compares the adapter with: while it still shows the old one, a launch after a
           // failed save sees the change again and moves the devices that were left behind.
@@ -439,7 +445,7 @@ export class ObservatoryManager {
               devicesSaved = false;
             }
           }
-          if (devicesSaved) {
+          if (devicesSaved && this.unsavedNetworks.has(id)) {
             this.db.saveNetwork(existing);
             this.unsavedNetworks.delete(id);
           }
@@ -515,13 +521,33 @@ export class ObservatoryManager {
   }
 
   /**
+   * A device left behind on a range its network's adapter is no longer on (see isHostAway in shared/away).
+   * Judged against the range the adapter reports right now: the network record only catches up once a sync
+   * has finished, and that can wait several seconds on the Tailscale CLI.
+   */
+  public isHostAway(host: HostRecord, net: NetworkGroup | undefined): boolean {
+    if (!net) return false;
+    const nic = net.interfaceId ? this.adapters.find((a) => a.id === net.interfaceId) : undefined;
+    const live = nic && nic.status === 'Up' && net.id !== 'net-tailscale' ? usableIpv4(nic)?.cidr : undefined;
+    return isHostAway(host, live && live !== net.cidr ? { ...net, cidr: live } : net);
+  }
+
+  /** Records, once, whether a hand-added device was added inside its network's adapter range. True if it did. */
+  private noteHomeRange(host: HostRecord, net: NetworkGroup | undefined): boolean {
+    if (host.homeRange !== undefined || !host.discoveredBy.includes('manual')) return false;
+    host.homeRange = homeRangeFor(host.ip, net);
+    return true;
+  }
+
+  /**
    * False when the network is tied to a Windows adapter that is currently down or gone, so the
    * scheduler can stop probing (and alerting on) hosts that cannot possibly answer.
    */
   public isNetworkReachable(net: NetworkGroup): boolean {
     if (!net.interfaceId || this.adapters.length === 0) return true;
     const nic = this.adapters.find((a) => a.id === net.interfaceId);
-    return Boolean(nic && nic.status === 'Up');
+    // Up with no address yet (DHCP still pending on a Wi-Fi just joined, a captive portal) reaches nothing either.
+    return Boolean(nic && nic.status === 'Up' && usableIpv4(nic));
   }
 
   private async seedFromArpAndTailscale(tsSnap?: Awaited<ReturnType<typeof discoverTailscalePeers>>): Promise<void> {
@@ -922,6 +948,7 @@ export class ObservatoryManager {
         stats: patch.stats || createInitialStats(),
         recentSamples: patch.recentSamples || [],
       };
+      this.noteHomeRange(host, net);
       this.hosts.set(id, host);
       this.db.saveHost(host);
       return { host, isNew: true };
@@ -1001,6 +1028,7 @@ export class ObservatoryManager {
 
     // Update in place so anything holding this record (e.g. an in-flight probe) stays current.
     Object.assign(existing, merged);
+    this.noteHomeRange(existing, net);
     this.db.saveHost(existing);
     if (ipChanged) {
       this.alerts.emitEvent({
@@ -1110,6 +1138,8 @@ export class ObservatoryManager {
     // A stale record's address belongs to another device now: scanning it would probe that device
     // and write its ports onto this record.
     if (host.stale) return host;
+    // The same goes for a device left on a range the adapter is no longer on: its address is someone else's here.
+    if (this.isHostAway(host, this.networks.get(host.networkId))) return host;
     const portsToScan = customPorts && customPorts.length > 0 ? customPorts : PORT_PRESETS.infra;
     // The record is updated in place (DHCP moves change its ip), so keep the address that was actually scanned.
     const scannedIp = host.ip;
@@ -1124,6 +1154,7 @@ export class ObservatoryManager {
     // because another device took this one. The results describe whatever answers at the old address now.
     const current = this.hosts.get(hostId);
     if (!current || current.stale || current.ip !== scannedIp) return current ?? null;
+    if (this.isHostAway(current, this.networks.get(current.networkId))) return current;
 
     const oldOpen = new Set(host.ports.filter((p) => p.open).map((p) => p.port));
     const newOpen = openPorts.map((p) => p.port);

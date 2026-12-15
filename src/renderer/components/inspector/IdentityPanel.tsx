@@ -1,12 +1,13 @@
 import React from 'react';
-import type { HostRecord } from '@shared/types';
+import { isHostAway } from '@shared/away';
+import type { HostRecord, NetworkGroup } from '@shared/types';
 import { formatRelativeTime } from '../../utils/format';
 import { CopyIcon, SectionTitle, sectionStyle, useCopyFeedback } from './shared';
 
 const Label: React.FC<{ children: React.ReactNode }> = ({ children }) => <span style={{ color: 'var(--orb-text-dim)' }}>{children}</span>;
 
 /** What Orb knows about who this device is: names, addresses, vendor, OS guess and discovery details. */
-export const IdentityPanel: React.FC<{ host: HostRecord }> = ({ host }) => {
+export const IdentityPanel: React.FC<{ host: HostRecord; network?: NetworkGroup }> = ({ host, network }) => {
   const { copiedKey, copy } = useCopyFeedback();
 
   return (
@@ -66,6 +67,13 @@ export const IdentityPanel: React.FC<{ host: HostRecord }> = ({ host }) => {
       {host.stale && (
         <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300">
           Another device now uses {host.ip}. Monitoring is paused until this device&apos;s MAC shows up again.
+        </div>
+      )}
+
+      {!host.stale && network && isHostAway(host, network) && (
+        <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300">
+          Away: {network.name} is on {network.cidr} now, which does not include {host.ip}. Monitoring is paused until the adapter is back on
+          this device&apos;s network.
         </div>
       )}
 

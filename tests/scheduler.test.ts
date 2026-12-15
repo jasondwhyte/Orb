@@ -207,6 +207,111 @@ describe('MonitorScheduler + alert rules (fake engine, fake clock)', () => {
     expect(h.observatory.getHost(host.id)!.status).toBe('online');
   });
 
+  it('parks the devices of the network the laptop left when it joins another Wi-Fi, and resumes them back home', async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24' })];
+    await h.observatory.initialize();
+    h.observatory.updateNetwork('net-wan', { enabled: false });
+    const net = h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    const found = h.observatory.upsertHost(net.id, '192.168.1.50', { discoveredBy: ['arp'] }).host;
+    const added = h.observatory.upsertHost(net.id, '192.168.1.60', { discoveredBy: ['manual'] }).host;
+    // Reached through the home router on purpose: outside the range from the start.
+    const routed = h.observatory.upsertHost(net.id, '172.16.9.9', { discoveredBy: ['manual'] }).host;
+    h.native.alive = new Set(['192.168.1.50', '192.168.1.60', '172.16.9.9']);
+    h.scheduler.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    for (const d of [found, added, routed]) expect(h.observatory.getHost(d.id)!.status).toBe('online');
+
+    // Off to a cafe: same adapter, up, on another range. Nothing from home answers there.
+    h.native.interfaces = [makeAdapter({ address: '10.0.0.5', cidr: '10.0.0.0/24' })];
+    h.native.alive = new Set(['10.0.0.9']);
+    await vi.advanceTimersByTimeAsync(2_500);
+    const cafe = h.observatory.upsertHost(net.id, '10.0.0.9', { discoveredBy: ['arp'] }).host;
+    h.native.pingedTargets = [];
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+    expect(h.native.pingedTargets).not.toContain('192.168.1.50');
+    expect(h.native.pingedTargets).not.toContain('192.168.1.60');
+    expect(h.observatory.getHost(found.id)!.status).toBe('unknown');
+    expect(h.observatory.getHost(added.id)!.status).toBe('unknown');
+    // The cafe's own device and the one that was never in the home range are still watched.
+    expect(h.native.pingedTargets).toContain('10.0.0.9');
+    expect(h.observatory.getHost(cafe.id)!.status).toBe('online');
+    expect(h.native.pingedTargets).toContain('172.16.9.9');
+    expect(h.eventsOfKind('host_down').map((e) => e.hostIp)).toEqual(['172.16.9.9']);
+
+    // Back home: the home devices pick up where they left off, and the cafe's device is parked in turn.
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24' })];
+    h.native.alive = new Set(['192.168.1.50', '192.168.1.60']);
+    await vi.advanceTimersByTimeAsync(2_500);
+    h.native.pingedTargets = [];
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.observatory.getHost(found.id)!.status).toBe('online');
+    expect(h.observatory.getHost(added.id)!.status).toBe('online');
+    expect(h.observatory.getHost(cafe.id)!.status).toBe('unknown');
+    expect(h.native.pingedTargets).not.toContain('10.0.0.9');
+    expect(h.eventsOfKind('host_down').map((e) => e.hostIp)).toEqual(['172.16.9.9']);
+  });
+
+  it('parks devices while the adapter is up but has no address yet', async () => {
+    oneFailureAlerts();
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24' })];
+    await h.observatory.initialize();
+    h.observatory.updateNetwork('net-wan', { enabled: false });
+    const net = h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    const { host } = h.observatory.upsertHost(net.id, '192.168.1.50', { discoveredBy: ['arp'] });
+    h.native.alive.add('192.168.1.50');
+    h.scheduler.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.observatory.getHost(host.id)!.status).toBe('online');
+
+    // Joining a Wi-Fi with a captive portal: connected, but only a self-assigned address for a while.
+    h.native.interfaces = [makeAdapter({ address: '169.254.10.20', cidr: '169.254.0.0/16' })];
+    await vi.advanceTimersByTimeAsync(2_500);
+    h.native.alive.clear();
+    h.native.pingedTargets = [];
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.native.pingedTargets).not.toContain('192.168.1.50');
+    expect(h.observatory.getHost(host.id)!.status).toBe('unknown');
+    expect(h.eventsOfKind('host_down')).toHaveLength(0);
+  });
+
+  it('drops a ping that was in flight when the laptop joined another Wi-Fi', async () => {
+    oneFailureAlerts();
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24' })];
+    await h.observatory.initialize();
+    h.observatory.updateNetwork('net-wan', { enabled: false });
+    const net = h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    const { host } = h.observatory.upsertHost(net.id, '192.168.1.50', { discoveredBy: ['arp'] });
+    h.observatory.updateHost(host.id, { probe: { ...host.probe, intervalMs: 60_000 } });
+    h.native.alive.add('192.168.1.50');
+    h.scheduler.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.observatory.getHost(host.id)!.status).toBe('online');
+
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const ping = h.native.pingBatch.bind(h.native);
+    let inFlight = false;
+    h.native.pingBatch = async (params) => {
+      inFlight = true;
+      await held;
+      return ping(params);
+    };
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(inFlight).toBe(true);
+
+    h.native.interfaces = [makeAdapter({ address: '10.0.0.5', cidr: '10.0.0.0/24' })];
+    h.native.alive.clear();
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(h.observatory.getHost(host.id)!.status).toBe('unknown');
+
+    release();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.observatory.getHost(host.id)!.status).toBe('unknown');
+    expect(h.observatory.getHost(host.id)!.stats.lost).toBe(0);
+    expect(h.eventsOfKind('host_down')).toHaveLength(0);
+  });
+
   it('drops a ping that was in flight when the network adapter went down', async () => {
     oneFailureAlerts();
     h.native.interfaces = [makeAdapter({ address: '192.168.1.5', cidr: '192.168.1.0/24' })];
