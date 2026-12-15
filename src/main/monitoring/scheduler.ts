@@ -143,15 +143,20 @@ export class MonitorScheduler {
     const hosts = this.observatory.getHosts();
     const networks = this.observatory.getNetworks();
     const enabledNetIds = new Set(networks.filter((n) => n.enabled).map((n) => n.id));
-    const unreachableNetIds = new Set(networks.filter((n) => !this.observatory.isNetworkReachable(n)).map((n) => n.id));
+    const netById = new Map(networks.map((n) => [n.id, n]));
+    const unreachableNetIds = new Set(
+      networks.filter((n) => !this.observatory.isNetworkReachable(n) || this.observatory.isNetworkCatchingUp(n)).map((n) => n.id),
+    );
 
     const dueIcmp: HostRecord[] = [];
     const dueOther: HostRecord[] = [];
 
     for (const h of hosts) {
       if (!h.monitoringEnabled || h.stale || !enabledNetIds.has(h.networkId)) continue;
-      if (unreachableNetIds.has(h.networkId)) {
-        // The adapter for this network is down (laptop left the Wi-Fi, VPN disconnected).
+      if (unreachableNetIds.has(h.networkId) || this.observatory.isHostAway(h, netById.get(h.networkId))) {
+        // The adapter for this network is down (laptop left the Wi-Fi, VPN disconnected), it has just changed
+        // address and the network has not caught up yet, or it is up on another range than the one this device
+        // lives in (laptop joined a different Wi-Fi).
         // Probing would only produce a burst of false "offline" alerts, so park the host.
         this.parkHost(h);
         continue;
@@ -223,6 +228,7 @@ export class MonitorScheduler {
     try {
       const p = host.probe;
       let sample: ProbeSample;
+      let tlsExpiry: { days: number; detail: string } | undefined;
 
       if (p.mode === 'tcp') {
         const res = await probeTcpConnect(host.ip, p.tcpPort || 443, p.timeoutMs || 1200, p.sourceIp);
@@ -239,12 +245,10 @@ export class MonitorScheduler {
           httpStatus: res.statusCode,
         };
         if (res.tlsDaysRemaining !== undefined && res.tlsDaysRemaining <= 30) {
-          this.alerts.evaluateDiscoveryEvent(
-            'tls_expiring_days',
-            host,
-            `${url} TLS certificate (${res.tlsSubject || host.ip}) expires in ${res.tlsDaysRemaining} days`,
-            res.tlsDaysRemaining,
-          );
+          tlsExpiry = {
+            days: res.tlsDaysRemaining,
+            detail: `${url} TLS certificate (${res.tlsSubject || host.ip}) expires in ${res.tlsDaysRemaining} days`,
+          };
         }
       } else {
         const res = await probeDnsServer(host.ip, p.dnsQueryDomain || 'cloudflare.com', p.dnsRecordType || 'A', p.timeoutMs || 2000);
@@ -257,8 +261,12 @@ export class MonitorScheduler {
         };
       }
 
+      // Nothing a late result says counts once the host is no longer monitored: not its sample, and not the
+      // certificate either, which may belong to whatever answers at that address on the network joined since.
       const current = this.stillMonitored(host.id, probedIp);
-      if (current) this.recordSample(current, sample, null);
+      if (!current) return;
+      if (tlsExpiry) this.alerts.evaluateDiscoveryEvent('tls_expiring_days', current, tlsExpiry.detail, tlsExpiry.days);
+      this.recordSample(current, sample, null);
     } catch {
       // ignore
     } finally {
@@ -269,14 +277,15 @@ export class MonitorScheduler {
   /**
    * The host a finished probe should be recorded against, or undefined when the result no longer counts:
    * while the probe ran, the host may have been deleted, moved to a new IP, gone stale, had monitoring
-   * turned off, or lost its network (adapter down, network disabled). A late failure from a network that
+   * turned off, or lost its network (adapter down or moved to another range, network disabled). A late failure from a network that
    * just dropped would otherwise replace the parked "unknown" status and raise a false outage alert.
    */
   private stillMonitored(hostId: string, probedIp: string): HostRecord | undefined {
     const host = this.observatory.getHost(hostId);
     if (!host || host.ip !== probedIp || host.stale || !host.monitoringEnabled) return undefined;
     const net = this.observatory.getNetworks().find((n) => n.id === host.networkId);
-    if (!net || !net.enabled || !this.observatory.isNetworkReachable(net)) return undefined;
+    if (!net || !net.enabled || !this.observatory.isNetworkReachable(net) || this.observatory.isNetworkCatchingUp(net)) return undefined;
+    if (this.observatory.isHostAway(host, net)) return undefined;
     return host;
   }
 

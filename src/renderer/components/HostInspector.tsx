@@ -96,8 +96,8 @@ export const HostInspector: React.FC<HostInspectorProps> = ({
         <ActionBar host={host} isCompared={isCompared} onTrace={onTrace} onCompareToggle={onCompareToggle} />
         <LatencyPanel host={host} />
         <QuickActions key={`actions-${host.id}`} host={host} broadcastIp={network?.broadcastIp} />
-        <IdentityPanel host={host} />
-        <PortsPanel key={`ports-${host.id}`} host={host} />
+        <IdentityPanel host={host} network={network} />
+        <PortsPanel key={`ports-${host.id}`} host={host} network={network} />
         <ProbeConfigPanel host={host} adapters={adapters} defaultSlowMs={defaultSlowMs} />
         <AnnotationPanel key={`notes-${host.id}`} host={host} />
 

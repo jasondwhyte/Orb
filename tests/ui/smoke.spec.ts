@@ -168,6 +168,20 @@ test('Deep Scan is off for a record whose address now belongs to another device'
   expect(errors).toEqual([]);
 });
 
+test('says why a device is not being watched after the adapter moved to another network', async ({ page }) => {
+  const st = buildFixtureState();
+  // The laptop is at a cafe: the adapter network is on another range than the devices found at home.
+  const networks = st.networks.map((n) => (n.id === 'net-lan' ? { ...n, cidr: '10.0.0.0/24', sourceIp: '10.0.0.5' } : n));
+  st.hosts[3] = { ...st.hosts[3], status: 'unknown' };
+  const errors = await openApp(page, { state: { networks, hosts: st.hosts } });
+  await page.keyboard.press('2');
+  await page.getByText('device-4', { exact: true }).first().click();
+  const inspector = page.locator('aside').last();
+  await expect(inspector.getByText(/Away: Home LAN is on 10.0.0.0\/24 now, which does not include 192.168.1.4/)).toBeVisible();
+  await expect(inspector.getByRole('button', { name: 'Deep Scan' })).toBeDisabled();
+  expect(errors).toEqual([]);
+});
+
 test('Path Radar keeps your inputs across tabs and shares the source adapter', async ({ page }) => {
   const errors = await openApp(page);
   await page.keyboard.press('4');

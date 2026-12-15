@@ -1,13 +1,15 @@
 import React from 'react';
 import { Radar } from 'lucide-react';
-import type { HostRecord } from '@shared/types';
+import { isHostAway } from '@shared/away';
+import type { HostRecord, NetworkGroup } from '@shared/types';
 import { fieldStyle, sectionStyle } from './shared';
 import { runDeepScan, useDeepScanRunning } from './deepScan';
 
 /** Open ports with their banners, HTTP titles and TLS certificates, plus the Deep Scan button. */
-export const PortsPanel: React.FC<{ host: HostRecord }> = ({ host }) => {
+export const PortsPanel: React.FC<{ host: HostRecord; network?: NetworkGroup }> = ({ host, network }) => {
   const scanning = useDeepScanRunning(host.id);
   const openPorts = host.ports.filter((p) => p.open);
+  const away = isHostAway(host, network);
 
   return (
     <div className="rounded-xl border p-3 space-y-2" style={sectionStyle}>
@@ -17,8 +19,14 @@ export const PortsPanel: React.FC<{ host: HostRecord }> = ({ host }) => {
         </span>
         <button
           onClick={() => void runDeepScan(host.id)}
-          disabled={scanning || host.stale}
-          title={host.stale ? 'This address now belongs to another device, so there is nothing to scan for this record.' : undefined}
+          disabled={scanning || host.stale || away}
+          title={
+            host.stale
+              ? 'This address now belongs to another device, so there is nothing to scan for this record.'
+              : away
+                ? 'This device is on a network the adapter has left, so there is nothing of it to scan from here.'
+                : undefined
+          }
           className="px-2 py-1 rounded-md border text-[10.5px] font-medium flex items-center gap-1 hover:border-cyan-400/50 cursor-pointer disabled:opacity-60"
           style={fieldStyle}
         >
