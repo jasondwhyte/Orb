@@ -53,6 +53,47 @@ describe('MonitorScheduler + alert rules (fake engine, fake clock)', () => {
     expect(host.stats.lossPct).toBeGreaterThan(0);
   });
 
+  it('prunes old history soon after launch, not only after a full hour of running', async () => {
+    const id = addMonitoredHost('192.168.1.10', 3_600_000);
+    const now = Date.now();
+    h.db.appendSamples([
+      { hostId: id, sample: { t: now - 48 * 3600_000, ok: true, rttMs: 3, status: 'Success', mode: 'icmp' } },
+      { hostId: id, sample: { t: now - 60_000, ok: true, rttMs: 3, status: 'Success', mode: 'icmp' } },
+    ]);
+    h.scheduler.setPaused(true);
+    h.scheduler.start();
+    expect(h.db.getStorageStats().sampleCount).toBe(2);
+
+    // A laptop that has Orb open for ten minutes at a time must still get its history trimmed.
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(h.db.getStorageStats().sampleCount).toBe(1);
+  });
+
+  it('keeps monitoring when results cannot be saved, and saves them once the database answers again', async () => {
+    const id = addMonitoredHost('192.168.1.10', 1000);
+    h.native.alive.add('192.168.1.10');
+    const saveHost = h.db.saveHost.bind(h.db);
+    const failing = vi.spyOn(h.db, 'saveHost').mockImplementation(() => {
+      throw new Error('database or disk is full');
+    });
+    h.scheduler.start();
+
+    // Thrown from a timer, this would be an uncaught error in the main process on every flush.
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(failing).toHaveBeenCalled();
+    expect(h.observatory.getHost(id)!.status).toBe('online');
+    expect(h.observatory.getHost(id)!.stats.sent).toBeGreaterThan(20);
+
+    // Nothing new is probed from here, so only a retry of what failed can bring the saved copy up to date.
+    h.scheduler.setPaused(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const sent = h.observatory.getHost(id)!.stats.sent;
+    expect(h.db.loadHosts().find((x) => x.id === id)!.stats.sent).toBeLessThan(sent);
+    failing.mockImplementation(saveHost);
+    h.scheduler.stop(); // closing Orb flushes what is still unsaved
+    expect(h.db.loadHosts().find((x) => x.id === id)!.stats.sent).toBe(sent);
+  });
+
   it('alerts once per outage instead of every cooldown, and once on recovery', async () => {
     const id = addMonitoredHost('192.168.1.20');
     h.native.alive.add('192.168.1.20');

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHarness, makeAdapter, OFFLINE_DISCOVERY, type Harness } from './helpers/harness';
 import { SCAN_ADDRESS_LIMIT } from '../src/shared/cidr';
-import { MAX_IPV6_PER_HOST } from '../src/main/discovery/manager';
+import { MAX_IPV6_PER_HOST, ObservatoryManager } from '../src/main/discovery/manager';
 
 describe('ObservatoryManager discovery', () => {
   let h: Harness;
@@ -610,6 +610,163 @@ describe('ObservatoryManager discovery', () => {
       },
       { timeout: 5000 },
     );
+  });
+
+  it("moves found devices to this PC's new address when its DHCP lease changes, so they are not probed from one it no longer has", async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.50', cidr: '192.168.1.0/24' })];
+    h.native.arpTable = [{ ip: '192.168.1.10', mac: 'AA:AA:AA:00:00:10', interfaceIndex: 1, type: 'dynamic' }];
+    await h.observatory.initialize();
+    const net = h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    const found = h.observatory.findHost(net.id, '192.168.1.10')!;
+    expect(found.probe.sourceIp).toBe('192.168.1.50');
+    // A monitor the user pointed at another adapter on purpose keeps its own source.
+    const { host: pinned } = h.observatory.upsertHost(net.id, '192.168.1.20', { discoveredBy: ['manual'] });
+    h.observatory.updateHost(pinned.id, { probe: { ...pinned.probe, sourceIp: '10.8.0.2' } });
+
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.77', cidr: '192.168.1.0/24' })];
+    await h.observatory.refreshAdapters(true);
+    await vi.waitFor(() => expect(h.observatory.getHost(found.id)!.probe.sourceIp).toBe('192.168.1.77'));
+    expect(h.observatory.getHost(pinned.id)!.probe.sourceIp).toBe('10.8.0.2');
+    // Saved, so the next launch does not go back to the old address.
+    expect(h.db.loadHosts().find((x) => x.id === found.id)!.probe.sourceIp).toBe('192.168.1.77');
+  });
+
+  it('saves a device whose save failed during an address change without waiting for its next probe', async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.50', cidr: '192.168.1.0/24' })];
+    h.native.arpTable = [{ ip: '192.168.1.10', mac: 'AA:AA:AA:00:00:10', interfaceIndex: 1, type: 'dynamic' }];
+    await h.observatory.initialize();
+    const host = h.observatory.getHosts().find((x) => x.ip === '192.168.1.10')!;
+    // Not monitored, so no probe result will ever save it.
+    host.monitoringEnabled = false;
+    const saveHost = vi.spyOn(h.db, 'saveHost').mockImplementation(() => {
+      throw new Error('database or disk is full');
+    });
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.77', cidr: '192.168.1.0/24' })];
+    await h.observatory.refreshAdapters(true);
+    await vi.waitFor(() => expect(h.observatory.getHost(host.id)!.probe.sourceIp).toBe('192.168.1.77'));
+    expect(h.db.loadHosts().find((x) => x.id === host.id)!.probe.sourceIp).toBe('192.168.1.50');
+    // The network's saved address stays the old one until its devices are saved. If Orb closed now, the next
+    // launch would see the address change again and move the device then.
+    const savedNetwork = () => h.db.loadNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    expect(savedNetwork().sourceIp).toBe('192.168.1.50');
+    {
+      const relaunched = new ObservatoryManager(
+        h.native as never,
+        h.db,
+        h.alerts,
+        () => {},
+        () => {},
+      );
+      saveHost.mockRestore();
+      await relaunched.initialize();
+      relaunched.stop();
+      expect(h.db.loadHosts().find((x) => x.id === host.id)!.probe.sourceIp).toBe('192.168.1.77');
+      expect(savedNetwork().sourceIp).toBe('192.168.1.77');
+    }
+    // Put the disk back as the failed save left it, to follow the copy that stayed open.
+    h.db.saveHost({ ...h.observatory.getHost(host.id)!, probe: { ...host.probe, sourceIp: '192.168.1.50' } });
+    h.db.saveNetwork({ ...savedNetwork(), sourceIp: '192.168.1.50' });
+
+    // The next adapter read, with nothing changed, catches both up.
+    await vi.waitFor(async () => {
+      await h.observatory.refreshAdapters(true);
+      expect(h.db.loadHosts().find((x) => x.id === host.id)!.probe.sourceIp).toBe('192.168.1.77');
+      expect(savedNetwork().sourceIp).toBe('192.168.1.77');
+    });
+  });
+
+  it('moves every device to the new address even when saving fails, and tries a failed sync again', async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.50', cidr: '192.168.1.0/24' })];
+    h.native.arpTable = [
+      { ip: '192.168.1.10', mac: 'AA:AA:AA:00:00:10', interfaceIndex: 1, type: 'dynamic' },
+      { ip: '192.168.1.11', mac: 'AA:AA:AA:00:00:11', interfaceIndex: 1, type: 'dynamic' },
+    ];
+    await h.observatory.initialize();
+    const net = h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (err: unknown) => unhandled.push(err);
+    process.on('unhandledRejection', onUnhandled);
+    const saveHost = vi.spyOn(h.db, 'saveHost').mockImplementation(() => {
+      throw new Error('database or disk is full');
+    });
+    const saveNetwork = vi.spyOn(h.db, 'saveNetwork').mockImplementation(() => {
+      throw new Error('database or disk is full');
+    });
+    // A device that is not monitored has no next probe to save it with.
+    h.observatory.getHosts().find((x) => x.ip === '192.168.1.11')!.monitoringEnabled = false;
+    try {
+      h.native.interfaces = [makeAdapter({ address: '192.168.1.77', cidr: '192.168.1.0/24', gateways: ['192.168.1.1'] })];
+      await h.observatory.refreshAdapters(true);
+      const sources = () =>
+        h.observatory
+          .getHosts()
+          .filter((x) => x.networkId === net.id)
+          .map((x) => x.probe.sourceIp);
+      await vi.waitFor(() => expect(sources()).toEqual(['192.168.1.77', '192.168.1.77']));
+
+      // The disk recovers: the same adapter state, read again, is synced and saved this time.
+      saveHost.mockRestore();
+      saveNetwork.mockRestore();
+      await h.observatory.refreshAdapters(true);
+      await vi.waitFor(() => expect(h.db.loadNetworks().find((n) => n.id === net.id)!.gatewayIp).toBe('192.168.1.1'));
+      await vi.waitFor(() =>
+        expect(
+          h.db
+            .loadHosts()
+            .filter((x) => x.networkId === net.id)
+            .map((x) => x.probe.sourceIp),
+        ).toEqual(['192.168.1.77', '192.168.1.77']),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
+  });
+
+  it('sweeps the range the adapter is on now after it joins another network, not the one it left', async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.50', cidr: '192.168.1.0/24' })];
+    await h.observatory.initialize();
+    const net = h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+
+    // The laptop moves from home to the office Wi-Fi: same adapter, another /24.
+    h.native.interfaces = [makeAdapter({ address: '10.0.0.5', cidr: '10.0.0.0/24' })];
+    await h.observatory.refreshAdapters(true);
+    await vi.waitFor(() => expect(h.observatory.getNetworks().find((n) => n.id === net.id)!.cidr).toBe('10.0.0.0/24'));
+    expect(h.db.loadNetworks().find((n) => n.id === net.id)!.cidr).toBe('10.0.0.0/24');
+
+    h.native.alive = new Set(['10.0.0.9']);
+    h.native.arpTable = [{ ip: '10.0.0.12', mac: 'AA:AA:AA:00:00:12', interfaceIndex: 1, type: 'dynamic' }];
+    h.native.pingedTargets = [];
+    const res = await h.observatory.scanNetwork(net.id, OFFLINE_DISCOVERY);
+    expect(h.native.pingedTargets.length).toBe(254);
+    expect(h.native.pingedTargets.every((ip) => ip.startsWith('10.0.0.'))).toBe(true);
+    // Both the device that answered a ping and the one only in the ARP cache are in the new range.
+    expect(res.foundCount).toBe(2);
+  });
+
+  it('leaves the tailnet out of a sweep of everything when Tailscale is switched off in the sweep options', async () => {
+    h.native.interfaces = [
+      makeAdapter({ address: '192.168.1.50', cidr: '192.168.1.0/24' }),
+      makeAdapter({
+        id: '{ADAPTER-TS}',
+        name: 'Tailscale',
+        description: 'Tailscale Tunnel',
+        address: '100.101.102.103',
+        cidr: '100.64.0.0/10',
+      }),
+    ];
+    await h.observatory.initialize();
+    const lan = h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    const tailnet = () => h.observatory.getNetworks().find((n) => n.id === 'net-tailscale')!;
+    expect(tailnet()).toBeDefined();
+
+    await h.observatory.scanAllNetworks({ ...OFFLINE_DISCOVERY, useTailscale: false });
+    expect(h.observatory.getNetworks().find((n) => n.id === lan.id)!.lastScanAt).toBeDefined();
+    expect(tailnet().lastScanAt).toBeUndefined();
+
+    await h.observatory.scanAllNetworks({ ...OFFLINE_DISCOVERY, useTailscale: true });
+    expect(tailnet().lastScanAt).toBeDefined();
   });
 
   it('picks up adapters once the engine answers, when it was unavailable at startup', async () => {

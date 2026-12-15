@@ -5,6 +5,9 @@ import type { AlertEngine } from './alerts';
 import type { ObservatoryManager } from '../discovery/manager';
 import { probeDnsServer, probeHttpTiming, probeTcpConnect } from './probes';
 
+/** Long enough after launch that pruning never competes with the window opening. */
+const FIRST_PRUNE_DELAY_MS = 60_000;
+
 export class MonitorScheduler {
   private native: NativeBridge;
   private db: OrbDatabase;
@@ -16,6 +19,7 @@ export class MonitorScheduler {
   private loopTimer: NodeJS.Timeout | null = null;
   private flushTimer: NodeJS.Timeout | null = null;
   private pruneTimer: NodeJS.Timeout | null = null;
+  private firstPruneTimer: NodeJS.Timeout | null = null;
 
   private nextRunAt = new Map<string, number>();
   private inFlight = new Set<string>();
@@ -53,17 +57,27 @@ export class MonitorScheduler {
     this.loopTimer = setInterval(() => void this.scheduleTick(), 250);
     // Coalesce telemetry updates to renderer & SQLite every 350ms
     this.flushTimer = setInterval(() => this.emitUiFlush(false), 350);
-    // Prune old time-series samples hourly
-    this.pruneTimer = setInterval(() => {
+    // Prune old time-series samples hourly, and once soon after launch: a PC that never has Orb open for a
+    // whole hour at a stretch would otherwise never prune, and its history would grow without limit.
+    this.pruneTimer = setInterval(() => this.pruneHistory(), 3600 * 1000);
+    this.firstPruneTimer = setTimeout(() => this.pruneHistory(), FIRST_PRUNE_DELAY_MS);
+  }
+
+  private pruneHistory(): void {
+    try {
       const settings = this.observatory.getSettings();
       this.db.pruneHistory(settings.historyRetentionHours, settings.rollupRetentionDays);
-    }, 3600 * 1000);
+    } catch {
+      // Tried again at the next hour.
+    }
   }
 
   public stop(): void {
     if (this.loopTimer) clearInterval(this.loopTimer);
     if (this.flushTimer) clearInterval(this.flushTimer);
     if (this.pruneTimer) clearInterval(this.pruneTimer);
+    if (this.firstPruneTimer) clearTimeout(this.firstPruneTimer);
+    this.firstPruneTimer = null;
     this.loopTimer = null;
     this.flushTimer = null;
     this.pruneTimer = null;
@@ -373,18 +387,31 @@ export class MonitorScheduler {
     });
   }
 
+  /**
+   * Saves what the probes produced. Runs on a timer, where an error nobody catches would put up a crash
+   * dialog on every tick, so a disk that is full or a database that is locked costs the unsaved history and
+   * nothing else. Hosts that could not be saved stay marked and are tried again at the next flush.
+   */
   private flushDb(): void {
     if (this.pendingDbSamples.length > 0) {
       const batch = this.pendingDbSamples.splice(0, this.pendingDbSamples.length);
-      this.db.appendSamples(batch);
+      try {
+        this.db.appendSamples(batch);
+      } catch {
+        // appendSamples rolls back on its own; these samples are lost.
+      }
     }
     // Persist updated host stats periodically
     if (this.dirtyHosts.size > 0) {
       const ids = Array.from(this.dirtyHosts).slice(0, 40);
       for (const id of ids) {
-        this.dirtyHosts.delete(id);
         const h = this.observatory.getHost(id);
-        if (h) this.db.saveHost(h);
+        try {
+          if (h) this.db.saveHost(h);
+        } catch {
+          continue;
+        }
+        this.dirtyHosts.delete(id);
       }
     }
   }

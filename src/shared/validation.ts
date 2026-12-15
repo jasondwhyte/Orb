@@ -6,6 +6,7 @@ import type {
   AlertRule,
   AppSettings,
   DeviceClass,
+  DiscoveryOptions,
   HostRecord,
   NetworkGroup,
   NetworkKind,
@@ -17,6 +18,7 @@ import { isValidIpv4, isValidIpv6, parseCidr } from './cidr';
 
 export const MAX_NAME_LENGTH = 80;
 export const MAX_CUSTOM_TARGETS = 512;
+export const MAX_SCAN_PORTS = 1024;
 
 const NETWORK_KINDS: NetworkKind[] = ['local', 'vpn', 'virtual', 'wan', 'custom'];
 const PROBE_MODES: ProbeMode[] = ['icmp', 'tcp', 'http', 'dns'];
@@ -284,29 +286,108 @@ export function validateHostPatch(patch: unknown): Partial<HostRecord> {
   return out;
 }
 
+const DISCOVERY_PROFILES = ['quick', 'standard', 'deep', 'stealth', 'custom'] as const;
+const PORT_PRESET_IDS = ['top12', 'infra', 'web', 'security', 'custom'] as const;
+const DISCOVERY_FLAGS = [
+  'useIcmp',
+  'useArp',
+  'useMdns',
+  'useSsdp',
+  'useNetbios',
+  'useReverseDns',
+  'useTailscale',
+  'usePortScan',
+  'icmpDontFragment',
+] as const;
+
+function clampedInt(value: unknown, label: string, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) fail(`${label} must be a number`);
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+/**
+ * Sweep options as sent with a sweep request or saved as the defaults. Only known options come through, each of
+ * the right type; numbers outside what the engine accepts are pulled into range, as the engine itself would.
+ */
+export function validateDiscoveryOptions(value: unknown): Partial<DiscoveryOptions> {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== 'object' || Array.isArray(value)) fail('Sweep options are invalid');
+  const raw = value as Record<string, unknown>;
+  const out: Partial<DiscoveryOptions> = {};
+  if (raw.profile !== undefined) {
+    if (!DISCOVERY_PROFILES.includes(raw.profile as (typeof DISCOVERY_PROFILES)[number])) fail('Sweep profile is not recognised');
+    out.profile = raw.profile as DiscoveryOptions['profile'];
+  }
+  for (const key of DISCOVERY_FLAGS) {
+    if (raw[key] !== undefined) out[key] = Boolean(raw[key]);
+  }
+  if (raw.portPreset !== undefined) {
+    if (!PORT_PRESET_IDS.includes(raw.portPreset as (typeof PORT_PRESET_IDS)[number])) fail('Port list is not recognised');
+    out.portPreset = raw.portPreset as DiscoveryOptions['portPreset'];
+  }
+  if (raw.customPorts !== undefined) {
+    // The Lab sends its whole port box with every sweep, whichever port list is chosen, so a long one is cut to
+    // what one scan takes rather than refused.
+    const ports = Array.isArray(raw.customPorts) ? raw.customPorts.slice(0, MAX_SCAN_PORTS) : raw.customPorts;
+    out.customPorts = validatePortList(ports) ?? [];
+  }
+  if (raw.icmpTimeoutMs !== undefined) out.icmpTimeoutMs = clampedInt(raw.icmpTimeoutMs, 'Ping timeout (ms)', 50, 15_000);
+  if (raw.icmpPayloadSize !== undefined) out.icmpPayloadSize = clampedInt(raw.icmpPayloadSize, 'Ping payload size', 0, 65_000);
+  if (raw.icmpTtl !== undefined) out.icmpTtl = clampedInt(raw.icmpTtl, 'Ping TTL', 1, 255);
+  if (raw.concurrency !== undefined) out.concurrency = clampedInt(raw.concurrency, 'Parallel probes', 1, 256);
+  if ('sourceIp' in raw) out.sourceIp = optionalIpv4(raw.sourceIp, 'Source IP');
+  return out;
+}
+
+const THEMES = ['obsidian', 'sapphire', 'phosphor', 'daylight'];
+const SETTINGS_FLAGS = [
+  'defaultDontFragment',
+  'minimizeToTray',
+  'autoUpdate',
+  'windowsNotifications',
+  'soundEnabled',
+  'autoDiscoverOnStartup',
+] as const;
+
+/** Only settings Orb knows come through, each checked; anything else in the patch is dropped rather than stored. */
 export function validateSettingsPatch(patch: unknown): Partial<AppSettings> {
   if (!patch || typeof patch !== 'object') fail('Settings are missing');
-  const raw = { ...(patch as Record<string, unknown>) } as Partial<AppSettings> & Record<string, unknown>;
-  if (raw.webhookUrl !== undefined && raw.webhookUrl !== '') raw.webhookUrl = validateHttpUrl(raw.webhookUrl, 'Webhook URL');
+  const raw = patch as Record<string, unknown>;
+  const out: Partial<AppSettings> = {};
+  if (raw.theme !== undefined) {
+    if (typeof raw.theme !== 'string' || !THEMES.includes(raw.theme)) fail('Theme is not recognised');
+    out.theme = raw.theme as AppSettings['theme'];
+  }
+  if (raw.webhookUrl !== undefined) {
+    if (typeof raw.webhookUrl !== 'string') fail('Webhook URL must be text');
+    out.webhookUrl = raw.webhookUrl === '' ? '' : validateHttpUrl(raw.webhookUrl, 'Webhook URL');
+  }
   if (raw.defaultProbeIntervalMs !== undefined)
-    raw.defaultProbeIntervalMs = intInRange(raw.defaultProbeIntervalMs, 'Default interval (ms)', 250, 3_600_000);
-  if (raw.defaultTimeoutMs !== undefined) raw.defaultTimeoutMs = intInRange(raw.defaultTimeoutMs, 'Default timeout (ms)', 50, 15_000);
-  if (raw.defaultPayloadSize !== undefined) raw.defaultPayloadSize = intInRange(raw.defaultPayloadSize, 'Default payload size', 0, 65_000);
-  if (raw.defaultTtl !== undefined) raw.defaultTtl = intInRange(raw.defaultTtl, 'Default TTL', 1, 255);
-  if (raw.degradedRttMs !== undefined) raw.degradedRttMs = numberInRange(raw.degradedRttMs, 'Degraded latency (ms)', 1, 60_000);
-  if (raw.degradedLossPct !== undefined) raw.degradedLossPct = numberInRange(raw.degradedLossPct, 'Degraded loss (%)', 0, 100);
+    out.defaultProbeIntervalMs = intInRange(raw.defaultProbeIntervalMs, 'Default interval (ms)', 250, 3_600_000);
+  if (raw.defaultTimeoutMs !== undefined) out.defaultTimeoutMs = intInRange(raw.defaultTimeoutMs, 'Default timeout (ms)', 50, 15_000);
+  if (raw.defaultPayloadSize !== undefined) out.defaultPayloadSize = intInRange(raw.defaultPayloadSize, 'Default payload size', 0, 65_000);
+  if (raw.defaultTtl !== undefined) out.defaultTtl = intInRange(raw.defaultTtl, 'Default TTL', 1, 255);
+  if (raw.degradedRttMs !== undefined) out.degradedRttMs = numberInRange(raw.degradedRttMs, 'Degraded latency (ms)', 1, 60_000);
+  if (raw.degradedLossPct !== undefined) out.degradedLossPct = numberInRange(raw.degradedLossPct, 'Degraded loss (%)', 0, 100);
   if (raw.offlineAfterFailures !== undefined)
-    raw.offlineAfterFailures = intInRange(raw.offlineAfterFailures, 'Offline after failures', 1, 100);
+    out.offlineAfterFailures = intInRange(raw.offlineAfterFailures, 'Offline after failures', 1, 100);
   if (raw.historyRetentionHours !== undefined)
-    raw.historyRetentionHours = numberInRange(raw.historyRetentionHours, 'History retention (hours)', 1, 24 * 365);
-  if (raw.quietHours !== undefined) raw.quietHours = validateQuietHours(raw.quietHours);
+    out.historyRetentionHours = numberInRange(raw.historyRetentionHours, 'History retention (hours)', 1, 24 * 365);
+  if (raw.quietHours !== undefined) out.quietHours = validateQuietHours(raw.quietHours);
   if (raw.rollupRetentionDays !== undefined)
-    raw.rollupRetentionDays = intInRange(raw.rollupRetentionDays, 'Summary retention (days)', 7, 730);
-  if (raw.autoUpdate !== undefined) raw.autoUpdate = Boolean(raw.autoUpdate);
-  if (raw.soundVolume !== undefined) raw.soundVolume = numberInRange(raw.soundVolume, 'Sound volume', 0, 1);
-  if (raw.webhookFormat !== undefined && !['generic', 'discord', 'slack', 'teams'].includes(raw.webhookFormat))
-    fail('Webhook format is not supported');
-  return raw;
+    out.rollupRetentionDays = intInRange(raw.rollupRetentionDays, 'Summary retention (days)', 7, 730);
+  for (const key of SETTINGS_FLAGS) {
+    if (raw[key] !== undefined) out[key] = Boolean(raw[key]);
+  }
+  if (raw.soundVolume !== undefined) out.soundVolume = numberInRange(raw.soundVolume, 'Sound volume', 0, 1);
+  if (raw.webhookFormat !== undefined) {
+    if (typeof raw.webhookFormat !== 'string' || !['generic', 'discord', 'slack', 'teams'].includes(raw.webhookFormat))
+      fail('Webhook format is not supported');
+    out.webhookFormat = raw.webhookFormat as AppSettings['webhookFormat'];
+  }
+  // A partial set of sweep defaults is merged over the saved ones by the caller.
+  if (raw.discoveryDefaults !== undefined) out.discoveryDefaults = validateDiscoveryOptions(raw.discoveryDefaults) as DiscoveryOptions;
+  return out;
 }
 
 const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -417,7 +498,7 @@ export function validateProbeUrl(value: unknown): string {
 export function validatePortList(value: unknown): number[] | undefined {
   if (value === undefined || value === null) return undefined;
   if (!Array.isArray(value)) fail('Ports must be a list');
-  if (value.length > 1024) fail('Scan at most 1024 ports at a time');
+  if (value.length > MAX_SCAN_PORTS) fail(`Scan at most ${MAX_SCAN_PORTS} ports at a time`);
   return [...new Set(value.map((p) => intInRange(p, 'Port', 1, 65_535)))];
 }
 

@@ -80,7 +80,7 @@ function readDnsName(buf: Buffer, offset: number, depth = 0): { name: string; ne
   return { name: labels.join('.'), nextOffset: jumped ? endPos : pos + 1 };
 }
 
-function parseMdnsPacket(buf: Buffer): { hostnames: Map<string, string>; services: string[] } {
+export function parseMdnsPacket(buf: Buffer): { hostnames: Map<string, string>; services: string[] } {
   const hostnames = new Map<string, string>();
   const services: string[] = [];
   if (buf.length < 12) return { hostnames, services };
@@ -156,7 +156,13 @@ export async function discoverMdns(durationMs = 1600, bindIp?: string): Promise<
     });
 
     socket.on('message', (msg, rinfo) => {
-      const parsed = parseMdnsPacket(msg);
+      let parsed: ReturnType<typeof parseMdnsPacket>;
+      try {
+        parsed = parseMdnsPacket(msg);
+      } catch {
+        // Any device on the network can send anything here; a packet that can't be read is skipped.
+        return;
+      }
       const srcIp = rinfo.address;
       const existing = results.get(srcIp) || { ip: srcIp, services: [] };
 

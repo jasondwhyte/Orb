@@ -3,10 +3,11 @@ import type { IpcMainInvokeEvent } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
-import type { BootstrapState, DiscoveryOptions, ExportRequest, UpdateStatus } from '../shared/types';
+import type { BootstrapState, ExportRequest, UpdateStatus } from '../shared/types';
 import { isValidIpv4, isValidIpv6 } from '../shared/cidr';
 import {
   validateAlertRule,
+  validateDiscoveryOptions,
   validateHostInput,
   validateDnsBenchmark,
   validateHostPatch,
@@ -31,6 +32,16 @@ import { probeHttpTiming, runDnsBenchmark } from './monitoring/probes';
 import { sendWakeOnLan } from './discovery/wol';
 import { generateExportContent } from './storage/exporter';
 import { createDefaultProbe } from './discovery/manager';
+
+/**
+ * Starts a Windows tool and lets it go. A tool that can't be started (missing, or blocked by policy) reports
+ * that as an 'error' event, which would take the whole app down if nothing listened for it.
+ */
+function launchDetachedTool(file: string, args: string[], onError: (err: Error) => void = () => {}): void {
+  const child = spawn(file, args, { detached: true, stdio: 'ignore' });
+  child.on('error', onError);
+  child.unref();
+}
 
 const SAFE_HOST_RE = /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/;
 
@@ -87,8 +98,10 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   handle('orb:network:add', (_ev, input: unknown) => observatory.addNetwork(validateNetworkInput(input)));
   handle('orb:network:update', (_ev, id: string, patch: unknown) => observatory.updateNetwork(id, validateNetworkPatch(patch)));
   handle('orb:network:delete', (_ev, id: string) => observatory.deleteNetwork(id));
-  handle('orb:network:scan', (_ev, networkId: string, options?: Partial<DiscoveryOptions>) => observatory.scanNetwork(networkId, options));
-  handle('orb:network:scanAll', (_ev, options?: Partial<DiscoveryOptions>) => observatory.scanAllNetworks(options));
+  handle('orb:network:scan', (_ev, networkId: string, options?: unknown) =>
+    observatory.scanNetwork(networkId, validateDiscoveryOptions(options)),
+  );
+  handle('orb:network:scanAll', (_ev, options?: unknown) => observatory.scanAllNetworks(validateDiscoveryOptions(options)));
   handle('orb:network:cancelScan', (_ev, networkId: unknown) => typeof networkId === 'string' && observatory.cancelScan(networkId));
 
   handle('orb:host:add', (_ev, raw: unknown) => {
@@ -260,20 +273,19 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
       }
       if (params.tool === 'rdp') {
         const vArg = params.port && params.port !== 3389 ? `${target}:${params.port}` : target;
-        spawn('mstsc.exe', [`/v:${vArg}`], { detached: true, stdio: 'ignore' }).unref();
+        launchDetachedTool('mstsc.exe', [`/v:${vArg}`]);
         return { ok: true };
       }
       if (params.tool === 'smb') {
-        spawn('explorer.exe', [`\\\\${target}`], { detached: true, stdio: 'ignore' }).unref();
+        launchDetachedTool('explorer.exe', [`\\\\${target}`]);
         return { ok: true };
       }
       if (params.tool === 'ssh') {
         const sshArgs = params.port && params.port !== 22 ? ['-p', String(params.port), target] : [target];
-        const wt = spawn('wt.exe', ['ssh', ...sshArgs], { detached: true, stdio: 'ignore' });
-        wt.on('error', () => {
-          spawn('powershell.exe', ['-NoExit', '-Command', `ssh ${sshArgs.join(' ')}`], { detached: true, stdio: 'ignore' }).unref();
+        // Windows Terminal when it is installed, otherwise a PowerShell window.
+        launchDetachedTool('wt.exe', ['ssh', ...sshArgs], () => {
+          launchDetachedTool('powershell.exe', ['-NoExit', '-Command', `ssh ${sshArgs.join(' ')}`]);
         });
-        wt.unref();
         return { ok: true };
       }
       return { ok: false, error: 'Unsupported tool' };

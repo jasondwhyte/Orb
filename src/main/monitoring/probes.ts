@@ -4,6 +4,10 @@ import https from 'node:https';
 import tls from 'node:tls';
 import dns from 'node:dns';
 import type { DnsBenchmarkEntry, HttpTimingResult } from '../../shared/types';
+import { readBodyPrefix, requestDeadline } from '../httpBody';
+
+/** How much of a page the HTTP probe reads: enough for the title. The rest is not downloaded. */
+const HTTP_BODY_LIMIT = 16384;
 
 export function probeTcpConnect(
   host: string,
@@ -85,6 +89,7 @@ export async function probeHttpTiming(urlInput: string, timeoutMs = 4000, expect
     let tlsValidTo: string | undefined;
     let tlsDaysRemaining: number | undefined;
     let settled = false;
+    let replied = false;
 
     const ms = (a: bigint, b: bigint) => Math.max(0, Math.round((Number(b - a) / 1e6) * 100) / 100);
 
@@ -110,13 +115,16 @@ export async function probeHttpTiming(urlInput: string, timeoutMs = 4000, expect
       },
       (res) => {
         tFirstByte = process.hrtime.bigint();
-        let body = '';
-        res.setEncoding('utf8');
-        res.on('data', (chunk) => {
-          if (body.length < 16384) body += chunk;
-        });
-        res.on('end', () => {
+        replied = true;
+        // The reply has started, so the limit on getting one no longer applies. A page that goes quiet is still
+        // a timeout (the socket's own). One that keeps arriving, like a video stream, is cut off at the size
+        // limit or a little after the timeout, and reported by its status.
+        cancelDeadline();
+        const bodyDeadline = setTimeout(() => res.destroy(), timeoutMs + 250);
+        void readBodyPrefix(res, HTTP_BODY_LIMIT).then((body) => {
+          clearTimeout(bodyDeadline);
           const tEnd = process.hrtime.bigint();
+          req.destroy();
           const titleMatch = body.match(/<title[^>]*>([^<]{1,100})<\/title>/i);
           const statusCode = res.statusCode || 0;
           const ok = expectedStatus ? statusCode === expectedStatus : statusCode >= 200 && statusCode < 400;
@@ -140,6 +148,9 @@ export async function probeHttpTiming(urlInput: string, timeoutMs = 4000, expect
         });
       },
     );
+    // Connecting, the handshake and waiting for the reply each reset the socket's idle timeout, so together
+    // they get a limit of their own.
+    const cancelDeadline = requestDeadline(req, timeoutMs * 2);
 
     req.on('socket', (socket) => {
       socket.on('lookup', () => {
@@ -184,7 +195,25 @@ export async function probeHttpTiming(urlInput: string, timeoutMs = 4000, expect
       });
     });
 
+    // A request can end with no reply, no error and no timeout: Node drops the connection without a word when a
+    // device answers a plain GET with "101 Switching Protocols". Once a reply has started, reading it settles.
+    req.on('close', () => {
+      if (replied) return;
+      cancelDeadline();
+      finish({
+        url: normalizedUrl,
+        ok: false,
+        dnsMs: ms(t0, tDns),
+        tcpMs: ms(tDns, tConnect),
+        tlsMs: 0,
+        ttfbMs: 0,
+        totalMs: ms(t0, process.hrtime.bigint()),
+        error: 'No HTTP reply',
+      });
+    });
+
     req.on('error', (err) => {
+      cancelDeadline();
       finish({
         url: normalizedUrl,
         ok: false,

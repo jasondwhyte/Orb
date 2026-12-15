@@ -99,6 +99,9 @@ export function createDefaultProbe(settings: AppSettings, sourceIp?: string): Pr
   };
 }
 
+/** An adapter signature no real adapter list produces, so the next adapter read syncs the networks again. */
+const RETRY_SYNC = '\u0000retry';
+
 export class ObservatoryManager {
   private native: NativeBridge;
   private db: OrbDatabase;
@@ -125,6 +128,10 @@ export class ObservatoryManager {
    */
   private startupSync: Promise<void> | null = null;
   private syncing = false;
+  /** Adapter networks changed in memory whose save has not gone through yet. */
+  private unsavedNetworks = new Set<string>();
+  /** Devices moved to a new source address in memory whose save has not gone through yet. */
+  private unsavedHosts = new Set<string>();
   private limitWarned = new Set<string>();
   private cancelRequested = new Set<string>();
   private deepScans = new Map<string, Promise<HostRecord | null>>();
@@ -280,16 +287,26 @@ export class ObservatoryManager {
       // Pick up networks that appear while Orb is running (Wi-Fi join, VPN connect, dock).
       const signature = fresh
         .filter((n) => n.status === 'Up' && usableIpv4(n))
-        .map((n) => `${n.id}=${usableIpv4(n)!.cidr}`)
+        // The PC's own address and gateway count too: a new DHCP lease inside the same subnet changes neither
+        // the adapter nor its range, and the network must still learn the address it now probes from.
+        .map((n) => `${n.id}=${usableIpv4(n)!.cidr}@${usableIpv4(n)!.address}>${n.gateways[0] ?? ''}`)
         .sort()
         .join('|');
       const firstRead = !this.adaptersRead;
       this.adaptersRead = true;
       if (signature !== this.adapterSignature || firstRead) {
-        this.adapterSignature = signature;
-        // initialize() syncs after its own first read, so only later reads trigger a sync here.
-        if (this.initialized && !this.syncing) {
-          void this.syncSystemNetworks();
+        // A change that lands while a sync is running is left unrecorded, so the next read (two seconds on)
+        // sees it again and syncs: recording it here would lose it until the adapters changed once more.
+        if (!(this.initialized && this.syncing)) {
+          this.adapterSignature = signature;
+          // initialize() syncs after its own first read, so only later reads trigger a sync here.
+          if (this.initialized) {
+            // Nothing awaits this sync, so a failure is caught here; forgetting the signature makes the next
+            // read (two seconds on) try again instead of leaving the networks as they were.
+            void this.syncSystemNetworks().catch(() => {
+              this.adapterSignature = RETRY_SYNC;
+            });
+          }
         }
       }
       return fresh;
@@ -367,7 +384,28 @@ export class ObservatoryManager {
           changed = true;
         }
         if (existing.sourceIp !== v4.address) {
+          // This PC got a new address on the adapter (a new DHCP lease, another Wi-Fi). Devices found on the
+          // network probe from the network's address, so they move with it: probing from an address this PC no
+          // longer has fails every time, and every device on the network would read as offline.
+          const previous = existing.sourceIp;
           existing.sourceIp = v4.address;
+          if (previous) {
+            for (const h of this.hosts.values()) {
+              if (h.networkId === id && h.probe.sourceIp === previous) {
+                h.probe = { ...h.probe, sourceIp: v4.address };
+                // Probing uses the record in memory, so every device moves to the new address whether or not it
+                // can be saved right now. The saves are made, and repeated until they go through, further down.
+                this.unsavedHosts.add(h.id);
+              }
+            }
+          }
+          changed = true;
+        }
+        // The adapter's range moves with it too (another Wi-Fi, a Hyper-V switch renumbered at reboot), or sweeps
+        // would keep covering the range it left. Tailscale's range is fixed.
+        if (!isTs && existing.cidr !== v4.cidr) {
+          existing.cidr = v4.cidr;
+          this.limitWarned.delete(id);
           changed = true;
         }
         const nextGw = nic.gateways[0] || existing.gatewayIp;
@@ -383,7 +421,29 @@ export class ObservatoryManager {
           existing.interfaceName = nic.name;
           changed = true;
         }
-        if (changed) this.db.saveNetwork(existing);
+        // Marked before the saves, so one that fails is repeated by the retry of this sync: by then the record in
+        // memory already matches the adapter and would not count as changed.
+        if (changed) this.unsavedNetworks.add(id);
+        if (this.unsavedNetworks.has(id)) {
+          // Devices first, and the network only once all of its devices are saved. The network's saved address is
+          // what a later launch compares the adapter with: while it still shows the old one, a launch after a
+          // failed save sees the change again and moves the devices that were left behind.
+          let devicesSaved = true;
+          for (const hostId of Array.from(this.unsavedHosts)) {
+            const host = this.hosts.get(hostId);
+            if (host && host.networkId !== id) continue;
+            try {
+              if (host) this.db.saveHost(host);
+              this.unsavedHosts.delete(hostId);
+            } catch {
+              devicesSaved = false;
+            }
+          }
+          if (devicesSaved) {
+            this.db.saveNetwork(existing);
+            this.unsavedNetworks.delete(id);
+          }
+        }
       }
     }
 
@@ -448,6 +508,10 @@ export class ObservatoryManager {
     await this.seedFromArpAndTailscale(tsSnap);
     if (this.initialized) this.rebuildAutoScanTimers();
     this.onStateMutated('networks');
+
+    // A save that failed above must not be left for the device's next probe: a device with monitoring off has
+    // none. Forgetting the adapter signature has the next adapter read run this sync again.
+    if (this.unsavedHosts.size > 0 || this.unsavedNetworks.size > 0) this.adapterSignature = RETRY_SYNC;
   }
 
   /**
@@ -1440,9 +1504,8 @@ export class ObservatoryManager {
 
       // Merge all discovered hosts into inventory & fire discovery alerts
       ensureNotDeleted();
-      // If the user edited the network's targets or range while the sweep ran, keep only results still in its scope,
-      // or a target they just removed would come straight back. (An adapter network's narrowed sweep can fall outside
-      // its stored range after the adapter changes subnet, so results are only re-checked after an edit.)
+      // If the network's targets or range changed while the sweep ran (the user edited them, or the adapter moved
+      // to another subnet), keep only results still in its scope, or a target just removed would come straight back.
       if (`${net.cidr}|${JSON.stringify(net.customTargets ?? [])}` !== sweptScope) {
         const targetsNow = net.customTargets && net.customTargets.length > 0 ? new Set(net.customTargets) : null;
         const inScopeNow = (ip: string) => (targetsNow ? targetsNow.has(ip) : !net.cidr.includes('/') || ipInCidr(ip, net.cidr));
@@ -1606,7 +1669,10 @@ export class ObservatoryManager {
 
   public async scanAllNetworks(optionsOverride?: Partial<DiscoveryOptions>): Promise<void> {
     if (this.startupSync) await this.startupSync;
-    const enabledNets = Array.from(this.networks.values()).filter((n) => n.enabled);
+    // "Tailscale Mesh API" switched off (in the request, else in the saved defaults) leaves the tailnet out of a
+    // sweep of everything. Sweeping the Tailscale network by itself still works: that is asking for it by name.
+    const useTailscale = optionsOverride?.useTailscale ?? this.settings.discoveryDefaults.useTailscale;
+    const enabledNets = Array.from(this.networks.values()).filter((n) => n.enabled && (useTailscale || n.id !== 'net-tailscale'));
     await Promise.all(enabledNets.map((n) => this.scanNetwork(n.id, optionsOverride).catch(() => {})));
   }
 
