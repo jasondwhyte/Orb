@@ -1,15 +1,19 @@
 # Proves on real Windows that the build about to be released can take over from the version people have installed:
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/upgrade-from-release.ps1 [-Installer <new installer>]
+#   pwsh -NoProfile -File scripts/upgrade-from-release.ps1 [-Installer <new installer>] [-DeleteMyOrbData]
 #
 # It downloads the installer of the latest published release, installs and runs it so it creates its settings,
 # device list and browser profile, then installs the new build over it the way a silent update does and checks
 # that the new version starts, shows its window, runs its probe engine and still has every device. A release that
-# changes the Electron version underneath is the case this is for. It installs and uninstalls the app for the
-# current user and clears its data folder before it starts.
+# changes the Electron version underneath is the case this is for.
+#
+# IT UNINSTALLS ORB FOR THE CURRENT USER AND DELETES ITS SETTINGS, DEVICES AND HISTORY. It is meant for a
+# throwaway CI runner and refuses to run anywhere else unless -DeleteMyOrbData is given.
 param(
   # The installer of the new build. Default: the one scripts/update-e2e.ps1 leaves behind.
-  [string]$Installer
+  [string]$Installer,
+  # Outside GitHub Actions: confirms that this user's Orb installation and all of its data may be destroyed.
+  [switch]$DeleteMyOrbData
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -24,6 +28,8 @@ $work = Join-Path $root 'release\upgrade-from-release'
 $data = Join-Path $env:APPDATA $pkg.name
 $db = Join-Path $data 'data\orb.db'
 $timing = Join-Path $data 'startup-timing.json'
+$markerId = 'net-wan::upgrade-check.invalid'
+$markerNote = "upgrade check $([guid]::NewGuid())"
 if (-not $Installer) { $Installer = Join-Path $root "release\update-e2e\$product-Setup-$current.exe" }
 
 function Step($text) { Write-Host "`n=== $text" -ForegroundColor Cyan }
@@ -88,21 +94,38 @@ function Test-Started {
   return ($marks.windowShown -is [ValueType]) -and ($marks.discoveryDone -is [ValueType])
 }
 
-# The ids of the networks and devices in the app's database, as JSON. The app must not be running.
-function Read-Inventory {
+# The ids of the networks and devices in the app's database, and what it holds for the marker device, as JSON.
+# With -AddMarker it first adds that device: one no fresh install would ever create, with a note only this run
+# knows, so a database that was replaced by a new one cannot pass for the old one. The app must not be running.
+function Read-Inventory([switch]$AddMarker) {
   $script = Join-Path $work 'inventory.mjs'
   @'
 import { DatabaseSync } from 'node:sqlite';
-const db = new DatabaseSync(process.argv[2]);
+const [, , file, markerId, markerNote, add] = process.argv;
+const db = new DatabaseSync(file);
+if (add === 'add') {
+  const seed = db.prepare("SELECT network_id, json FROM hosts WHERE network_id = 'net-wan' ORDER BY id LIMIT 1").get();
+  if (!seed) throw new Error('No device in the internet group to model the marker on');
+  const ip = 'upgrade-check.invalid';
+  const host = { ...JSON.parse(seed.json), id: markerId, ip, hostname: ip, alias: 'Upgrade check', notes: markerNote };
+  host.monitoringEnabled = false;
+  host.pinned = false;
+  db.prepare('INSERT INTO hosts(id, network_id, ip, json) VALUES(?, ?, ?, ?)').run(markerId, seed.network_id, ip, JSON.stringify(host));
+}
 const ids = (table) => db.prepare(`SELECT id FROM ${table} ORDER BY id`).all().map((r) => r.id);
-console.log(JSON.stringify({ networks: ids('networks'), hosts: ids('hosts') }));
+const row = db.prepare('SELECT json FROM hosts WHERE id = ?').get(markerId);
+const marker = row ? JSON.parse(row.json) : null;
+console.log(JSON.stringify({ networks: ids('networks'), hosts: ids('hosts'), markerNote: marker ? marker.notes : null }));
 db.close();
 '@ | Set-Content -Path $script -Encoding utf8
-  $json = node --no-warnings $script $db
+  $json = node --no-warnings $script $db $markerId $markerNote $(if ($AddMarker) { 'add' } else { 'read' })
   if ($LASTEXITCODE -ne 0) { throw "Could not read $db" }
   return $json | ConvertFrom-Json
 }
 
+if ($env:GITHUB_ACTIONS -ne 'true' -and -not $DeleteMyOrbData) {
+  throw "This test uninstalls $product and deletes everything in $data. It only runs on a GitHub Actions runner, or with -DeleteMyOrbData."
+}
 if (-not (Test-Path $Installer)) { throw "No new installer at $Installer (run scripts/update-e2e.ps1 first, or pass -Installer)" }
 
 Step 'Find the latest published release'
@@ -144,7 +167,8 @@ try {
   Start-Sleep -Seconds 3
   if (-not (Get-App)) { throw "$previous is not running after it started" }
   Stop-App
-  $before = Read-Inventory
+  $before = Read-Inventory -AddMarker
+  if ($before.markerNote -ne $markerNote) { throw 'The marker device was not saved' }
   Write-Host "$previous left $($before.networks.Count) networks and $($before.hosts.Count) devices"
   if ($before.hosts.Count -lt 1) { throw "$previous saved no devices, so there is nothing to carry over" }
 
@@ -164,8 +188,11 @@ try {
   $lostHosts = @($before.hosts | Where-Object { $after.hosts -notcontains $_ })
   if ($lostNetworks.Count -gt 0) { throw "Networks lost in the upgrade: $($lostNetworks -join ', ')" }
   if ($lostHosts.Count -gt 0) { throw "Devices lost in the upgrade: $($lostHosts -join ', ')" }
+  if ($after.markerNote -ne $markerNote) {
+    throw "The device added before the upgrade came back with note '$($after.markerNote)' instead of '$markerNote': $current is not on $previous's database"
+  }
 
-  Write-Host "`n$previous upgraded to $current and kept its $($before.networks.Count) networks and $($before.hosts.Count) devices." -ForegroundColor Green
+  Write-Host "`n$previous upgraded to $current and kept its $($before.networks.Count) networks and $($before.hosts.Count) devices, the one added for this check included." -ForegroundColor Green
 }
 finally {
   Uninstall-App
