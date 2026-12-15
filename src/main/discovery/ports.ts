@@ -3,6 +3,7 @@ import tls from 'node:tls';
 import http from 'node:http';
 import https from 'node:https';
 import type { PortServiceInfo } from '../../shared/types';
+import { readBodyPrefix, requestDeadline } from '../httpBody';
 
 export const PORT_SERVICE_NAMES: Record<number, string> = {
   21: 'FTP',
@@ -128,13 +129,30 @@ export function probeTcpPort(ip: string, port: number, timeoutMs = 450, grabBann
   });
 }
 
-async function inspectHttpAndTls(ip: string, portInfo: PortServiceInfo): Promise<void> {
-  const isTls = [443, 8443, 5001, 8006, 6443, 5986].includes(portInfo.port);
-  const isHttp = isTls || [80, 8080, 8081, 8008, 3000, 5000, 9000, 9090].includes(portInfo.port);
+const TLS_PORTS = [443, 8443, 5001, 8006, 6443, 5986];
+const HTTP_PORTS = [80, 8080, 8081, 8008, 3000, 5000, 9000, 9090];
+/** Longest one inspection step (certificate read, or page fetch) may take, however the device stalls. */
+const INSPECT_STEP_DEADLINE_MS = 2500;
+
+/**
+ * Reads the TLS certificate and the HTTP status, server and page title of an open port. Which of the two a port
+ * gets is decided by its number unless `kinds` says otherwise.
+ */
+export async function inspectHttpAndTls(ip: string, portInfo: PortServiceInfo, kinds?: { http: boolean; tls: boolean }): Promise<void> {
+  const isTls = kinds ? kinds.tls : TLS_PORTS.includes(portInfo.port);
+  const isHttp = kinds ? kinds.http : isTls || HTTP_PORTS.includes(portInfo.port);
   if (!isHttp) return;
 
   if (isTls) {
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((done) => {
+      const resolve = () => {
+        clearTimeout(deadline);
+        done();
+      };
+      const deadline = setTimeout(() => {
+        sock.destroy();
+        resolve();
+      }, INSPECT_STEP_DEADLINE_MS);
       const sock = tls.connect(
         {
           host: ip,
@@ -171,10 +189,15 @@ async function inspectHttpAndTls(ip: string, portInfo: PortServiceInfo): Promise
         resolve();
       });
       sock.on('error', () => resolve());
+      sock.on('close', () => resolve());
     });
   }
 
-  await new Promise<void>((resolve) => {
+  await new Promise<void>((done) => {
+    const resolve = () => {
+      cancelDeadline();
+      done();
+    };
     const mod = isTls ? https : http;
     const req = mod.request(
       {
@@ -191,18 +214,20 @@ async function inspectHttpAndTls(ip: string, portInfo: PortServiceInfo): Promise
         const srv = res.headers.server;
         if (typeof srv === 'string') portInfo.httpServer = srv.slice(0, 80);
 
-        let body = '';
-        res.setEncoding('utf8');
-        res.on('data', (chunk) => {
-          if (body.length < 8192) body += chunk;
-        });
-        res.on('end', () => {
+        // From here the page is cut off at the size limit, or when the deadline closes the response.
+        cancelDeadline();
+        const bodyDeadline = setTimeout(() => res.destroy(), INSPECT_STEP_DEADLINE_MS);
+        void readBodyPrefix(res, 8192).then((body) => {
+          clearTimeout(bodyDeadline);
+          req.destroy();
           const m = body.match(/<title[^>]*>([^<]{1,100})<\/title>/i);
           if (m) portInfo.httpTitle = m[1].replace(/\s+/g, ' ').trim();
           resolve();
         });
       },
     );
+    // Until the reply starts: connecting and the handshake each reset the socket's idle timeout.
+    const cancelDeadline = requestDeadline(req, INSPECT_STEP_DEADLINE_MS);
     req.on('timeout', () => {
       req.destroy();
       resolve();

@@ -1,6 +1,7 @@
 import dgram from 'node:dgram';
 import http from 'node:http';
 import { isPrivateIpv4 } from '../../shared/cidr';
+import { readBodyPrefix } from '../httpBody';
 
 export interface SsdpDiscoveryHit {
   ip: string;
@@ -32,11 +33,24 @@ function extractXmlTag(xml: string, tag: string): string | undefined {
   return m ? m[1].trim() : undefined;
 }
 
-function fetchXmlMetadata(locationUrl: string): Promise<{ friendlyName?: string; manufacturer?: string; modelName?: string }> {
-  return new Promise((resolve) => {
+/**
+ * Reads a UPnP device description. The address comes from a packet any device on the network can send, so it is
+ * only fetched from the device that sent it: otherwise one device could point Orb at any other address this PC
+ * can reach (the router's admin page, a service on this PC, a host across a VPN) and have it send a request there.
+ */
+export function fetchXmlMetadata(
+  locationUrl: string,
+  responderIp: string,
+): Promise<{ friendlyName?: string; manufacturer?: string; modelName?: string }> {
+  return new Promise((done) => {
+    let cancelDeadline = () => {};
+    const resolve = (value: { friendlyName?: string; manufacturer?: string; modelName?: string }) => {
+      cancelDeadline();
+      done(value);
+    };
     try {
       const parsed = new URL(locationUrl);
-      if (parsed.protocol !== 'http:' || !isPrivateIpv4(parsed.hostname)) {
+      if (parsed.protocol !== 'http:' || !isPrivateIpv4(parsed.hostname) || parsed.hostname !== responderIp) {
         resolve({});
         return;
       }
@@ -49,12 +63,8 @@ function fetchXmlMetadata(locationUrl: string): Promise<{ friendlyName?: string;
           timeout: 1200,
         },
         (res) => {
-          let data = '';
-          res.setEncoding('utf8');
-          res.on('data', (chunk) => {
-            if (data.length < 32768) data += chunk;
-          });
-          res.on('end', () => {
+          void readBodyPrefix(res, 32768).then((data) => {
+            req.destroy();
             resolve({
               friendlyName: extractXmlTag(data, 'friendlyName'),
               manufacturer: extractXmlTag(data, 'manufacturer'),
@@ -63,6 +73,9 @@ function fetchXmlMetadata(locationUrl: string): Promise<{ friendlyName?: string;
           });
         },
       );
+      // However the device stalls, the description gets this long in total.
+      const deadline = setTimeout(() => req.destroy(), 3000);
+      cancelDeadline = () => clearTimeout(deadline);
       req.on('timeout', () => {
         req.destroy();
         resolve({});
@@ -141,7 +154,7 @@ export async function discoverSsdp(durationMs = 1500, bindIp?: string): Promise<
   await Promise.all(
     entries.slice(0, 24).map(async (hit) => {
       if (!hit.location) return;
-      const meta = await fetchXmlMetadata(hit.location);
+      const meta = await fetchXmlMetadata(hit.location, hit.ip);
       if (meta.friendlyName) hit.friendlyName = meta.friendlyName;
       if (meta.manufacturer) hit.manufacturer = meta.manufacturer;
       if (meta.modelName) hit.modelName = meta.modelName;
