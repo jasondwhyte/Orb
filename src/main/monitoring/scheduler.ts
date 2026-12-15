@@ -228,6 +228,7 @@ export class MonitorScheduler {
     try {
       const p = host.probe;
       let sample: ProbeSample;
+      let tlsExpiry: { days: number; detail: string } | undefined;
 
       if (p.mode === 'tcp') {
         const res = await probeTcpConnect(host.ip, p.tcpPort || 443, p.timeoutMs || 1200, p.sourceIp);
@@ -244,12 +245,10 @@ export class MonitorScheduler {
           httpStatus: res.statusCode,
         };
         if (res.tlsDaysRemaining !== undefined && res.tlsDaysRemaining <= 30) {
-          this.alerts.evaluateDiscoveryEvent(
-            'tls_expiring_days',
-            host,
-            `${url} TLS certificate (${res.tlsSubject || host.ip}) expires in ${res.tlsDaysRemaining} days`,
-            res.tlsDaysRemaining,
-          );
+          tlsExpiry = {
+            days: res.tlsDaysRemaining,
+            detail: `${url} TLS certificate (${res.tlsSubject || host.ip}) expires in ${res.tlsDaysRemaining} days`,
+          };
         }
       } else {
         const res = await probeDnsServer(host.ip, p.dnsQueryDomain || 'cloudflare.com', p.dnsRecordType || 'A', p.timeoutMs || 2000);
@@ -262,8 +261,12 @@ export class MonitorScheduler {
         };
       }
 
+      // Nothing a late result says counts once the host is no longer monitored: not its sample, and not the
+      // certificate either, which may belong to whatever answers at that address on the network joined since.
       const current = this.stillMonitored(host.id, probedIp);
-      if (current) this.recordSample(current, sample, null);
+      if (!current) return;
+      if (tlsExpiry) this.alerts.evaluateDiscoveryEvent('tls_expiring_days', current, tlsExpiry.detail, tlsExpiry.days);
+      this.recordSample(current, sample, null);
     } catch {
       // ignore
     } finally {
