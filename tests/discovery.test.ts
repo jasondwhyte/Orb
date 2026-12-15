@@ -631,6 +631,47 @@ describe('ObservatoryManager discovery', () => {
     expect(h.db.loadHosts().find((x) => x.id === found.id)!.probe.sourceIp).toBe('192.168.1.77');
   });
 
+  it('moves every device to the new address even when saving fails, and tries a failed sync again', async () => {
+    h.native.interfaces = [makeAdapter({ address: '192.168.1.50', cidr: '192.168.1.0/24' })];
+    h.native.arpTable = [
+      { ip: '192.168.1.10', mac: 'AA:AA:AA:00:00:10', interfaceIndex: 1, type: 'dynamic' },
+      { ip: '192.168.1.11', mac: 'AA:AA:AA:00:00:11', interfaceIndex: 1, type: 'dynamic' },
+    ];
+    await h.observatory.initialize();
+    const net = h.observatory.getNetworks().find((n) => n.interfaceId === '{ADAPTER-1}')!;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (err: unknown) => unhandled.push(err);
+    process.on('unhandledRejection', onUnhandled);
+    const saveHost = vi.spyOn(h.db, 'saveHost').mockImplementation(() => {
+      throw new Error('database or disk is full');
+    });
+    // The network record cannot be saved either, which fails the sync as a whole.
+    const saveNetwork = vi.spyOn(h.db, 'saveNetwork').mockImplementation(() => {
+      throw new Error('database or disk is full');
+    });
+    try {
+      h.native.interfaces = [makeAdapter({ address: '192.168.1.77', cidr: '192.168.1.0/24', gateways: ['192.168.1.1'] })];
+      await h.observatory.refreshAdapters(true);
+      await vi.waitFor(() => expect(saveNetwork).toHaveBeenCalled());
+      const sources = () =>
+        h.observatory
+          .getHosts()
+          .filter((x) => x.networkId === net.id)
+          .map((x) => x.probe.sourceIp);
+      expect(sources()).toEqual(['192.168.1.77', '192.168.1.77']);
+
+      // The disk recovers: the same adapter state, read again, is synced and saved this time.
+      saveHost.mockRestore();
+      saveNetwork.mockRestore();
+      await h.observatory.refreshAdapters(true);
+      await vi.waitFor(() => expect(h.db.loadNetworks().find((n) => n.id === net.id)!.gatewayIp).toBe('192.168.1.1'));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
+  });
+
   it('sweeps the range the adapter is on now after it joins another network, not the one it left', async () => {
     h.native.interfaces = [makeAdapter({ address: '192.168.1.50', cidr: '192.168.1.0/24' })];
     await h.observatory.initialize();

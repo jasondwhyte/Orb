@@ -125,6 +125,8 @@ export class ObservatoryManager {
    */
   private startupSync: Promise<void> | null = null;
   private syncing = false;
+  /** Adapter networks changed in memory whose save has not gone through yet. */
+  private unsavedNetworks = new Set<string>();
   private limitWarned = new Set<string>();
   private cancelRequested = new Set<string>();
   private deepScans = new Map<string, Promise<HostRecord | null>>();
@@ -293,7 +295,13 @@ export class ObservatoryManager {
         if (!(this.initialized && this.syncing)) {
           this.adapterSignature = signature;
           // initialize() syncs after its own first read, so only later reads trigger a sync here.
-          if (this.initialized) void this.syncSystemNetworks();
+          if (this.initialized) {
+            // Nothing awaits this sync, so a failure is caught here; forgetting the signature makes the next
+            // read (two seconds on) try again instead of leaving the networks as they were.
+            void this.syncSystemNetworks().catch(() => {
+              this.adapterSignature = '\u0000retry';
+            });
+          }
         }
       }
       return fresh;
@@ -380,7 +388,12 @@ export class ObservatoryManager {
             for (const h of this.hosts.values()) {
               if (h.networkId === id && h.probe.sourceIp === previous) {
                 h.probe = { ...h.probe, sourceIp: v4.address };
-                this.db.saveHost(h);
+                try {
+                  this.db.saveHost(h);
+                } catch {
+                  // Probing uses the record in memory, so every device still moves to the new address. One that
+                  // could not be saved is saved with its next probe result.
+                }
               }
             }
           }
@@ -406,7 +419,13 @@ export class ObservatoryManager {
           existing.interfaceName = nic.name;
           changed = true;
         }
-        if (changed) this.db.saveNetwork(existing);
+        // Marked before the save, so a save that fails is repeated by the retry of this sync: by then the
+        // record in memory already matches the adapter and would not count as changed.
+        if (changed) this.unsavedNetworks.add(id);
+        if (this.unsavedNetworks.has(id)) {
+          this.db.saveNetwork(existing);
+          this.unsavedNetworks.delete(id);
+        }
       }
     }
 
