@@ -123,7 +123,7 @@ namespace Orb.Native
             Console.InputEncoding = new UTF8Encoding(false);
             Console.OutputEncoding = new UTF8Encoding(false);
 
-            // Warm up thread pool for snappy parallel subnet sweeps
+            // Threads ready for request handlers and small batches, without the pool's slow ramp-up
             ThreadPool.SetMinThreads(128, 128);
 
             // One-shot CLI mode for quick diagnostics / smoke tests
@@ -724,6 +724,80 @@ namespace Orb.Native
             return ExecuteSinglePing(target, sourceIp, timeoutMs, payloadSize, ttl, df, tos);
         }
 
+        // The pool is warmed to 128 threads and every request line needs one. A batch that takes more than a
+        // quarter of them at once could, with a few like it, leave none for the next request.
+        private const int PoolBatchLimit = 32;
+
+        /// <summary>
+        /// Runs body(0) .. body(count - 1), at most <paramref name="concurrency"/> at a time, and returns when all
+        /// are done. Every request line is handled on a thread-pool thread, so work that has to wait its turn must
+        /// not wait on one: a sweep of hundreds of addresses used to park a pool thread per queued address, and a
+        /// monitoring ping that arrived meanwhile got no thread until the first round of pings had timed out.
+        /// A small batch that can start all at once uses the pool's ready threads, well short of exhausting them.
+        /// Anything larger runs on the calling thread and threads of this call's own, which take the items in turn.
+        /// </summary>
+        private static void RunBounded(int count, int concurrency, Action<int> body)
+        {
+            if (count <= 0) return;
+            if (count == 1)
+            {
+                body(0);
+                return;
+            }
+
+            if (count <= concurrency && count <= PoolBatchLimit)
+            {
+                var tasks = new Task[count];
+                for (int t = 0; t < count; t++)
+                {
+                    int idx = t;
+                    tasks[t] = Task.Run(() => body(idx));
+                }
+                Task.WaitAll(tasks);
+                return;
+            }
+
+            int workers = Math.Max(1, concurrency);
+            int next = -1;
+            Exception failure = null;
+            ThreadStart loop = () =>
+            {
+                while (true)
+                {
+                    int i = Interlocked.Increment(ref next);
+                    if (i >= count) return;
+                    try
+                    {
+                        body(i);
+                    }
+                    catch (Exception ex)
+                    {
+                        Interlocked.CompareExchange(ref failure, ex, null);
+                    }
+                }
+            };
+
+            var extra = new List<Thread>(workers - 1);
+            try
+            {
+                for (int w = 1; w < workers; w++)
+                {
+                    var thread = new Thread(loop);
+                    thread.IsBackground = true;
+                    thread.Start();
+                    extra.Add(thread);
+                }
+            }
+            catch (Exception ex)
+            {
+                // Could not start another thread: the ones running finish the work, and the request reports it.
+                Interlocked.CompareExchange(ref failure, ex, null);
+            }
+            loop();
+            foreach (var t in extra) t.Join();
+            if (failure != null) throw new AggregateException(failure);
+        }
+
         private static List<Dictionary<string, object>> CmdPingBatch(Dictionary<string, object> p)
         {
             var targetsObj = p.ContainsKey("targets") ? p["targets"] as ArrayList : null;
@@ -741,46 +815,29 @@ namespace Orb.Native
             int concurrency = Math.Max(1, Math.Min(256, GetInt(p, "concurrency", 64)));
 
             var results = new Dictionary<string, object>[targetsObj.Count];
-            var sem = new SemaphoreSlim(concurrency, concurrency);
-            var tasks = new Task[targetsObj.Count];
 
-            for (int i = 0; i < targetsObj.Count; i++)
+            RunBounded(targetsObj.Count, concurrency, idx =>
             {
-                int idx = i;
-                object item = targetsObj[i];
-                tasks[i] = Task.Run(() =>
+                object item = targetsObj[idx];
+                if (item is string)
                 {
-                    sem.Wait();
-                    try
-                    {
-                        if (item is string)
-                        {
-                            results[idx] = ExecuteSinglePing((string)item, defaultSource, defaultTimeout, defaultSize, defaultTtl, defaultDf, defaultTos);
-                        }
-                        else if (item is Dictionary<string, object>)
-                        {
-                            var spec = (Dictionary<string, object>)item;
-                            string t = GetString(spec, "target", "");
-                            string src = GetString(spec, "sourceIp", defaultSource);
-                            int to = GetInt(spec, "timeoutMs", defaultTimeout);
-                            int sz = GetInt(spec, "payloadSize", defaultSize);
-                            int tl = GetInt(spec, "ttl", defaultTtl);
-                            bool df = GetBool(spec, "dontFragment", defaultDf);
-                            int tos = GetInt(spec, "tos", defaultTos);
-                            var r = ExecuteSinglePing(t, src, to, sz, tl, df, tos);
-                            if (spec.ContainsKey("id")) r["id"] = spec["id"];
-                            results[idx] = r;
-                        }
-                    }
-                    finally
-                    {
-                        sem.Release();
-                    }
-                });
-            }
-
-            Task.WaitAll(tasks);
-            sem.Dispose();
+                    results[idx] = ExecuteSinglePing((string)item, defaultSource, defaultTimeout, defaultSize, defaultTtl, defaultDf, defaultTos);
+                }
+                else if (item is Dictionary<string, object>)
+                {
+                    var spec = (Dictionary<string, object>)item;
+                    string t = GetString(spec, "target", "");
+                    string src = GetString(spec, "sourceIp", defaultSource);
+                    int to = GetInt(spec, "timeoutMs", defaultTimeout);
+                    int sz = GetInt(spec, "payloadSize", defaultSize);
+                    int tl = GetInt(spec, "ttl", defaultTtl);
+                    bool df = GetBool(spec, "dontFragment", defaultDf);
+                    int tos = GetInt(spec, "tos", defaultTos);
+                    var r = ExecuteSinglePing(t, src, to, sz, tl, df, tos);
+                    if (spec.ContainsKey("id")) r["id"] = spec["id"];
+                    results[idx] = r;
+                }
+            });
 
             var list = new List<Dictionary<string, object>>(results.Length);
             foreach (var r in results)
@@ -812,59 +869,40 @@ namespace Orb.Native
             int concurrency = Math.Max(1, Math.Min(128, GetInt(p, "concurrency", 48)));
             var found = new List<Dictionary<string, object>>();
             var foundLock = new object();
-            var sem = new SemaphoreSlim(concurrency, concurrency);
-            var tasks = new Task[ipsObj.Count];
 
-            for (int i = 0; i < ipsObj.Count; i++)
+            RunBounded(ipsObj.Count, concurrency, i =>
             {
                 string ipStr = ipsObj[i] as string;
-                if (string.IsNullOrEmpty(ipStr))
-                {
-                    tasks[i] = Task.FromResult(0);
-                    continue;
-                }
+                if (string.IsNullOrEmpty(ipStr)) return;
 
-                tasks[i] = Task.Run(() =>
+                IPAddress addr;
+                if (!IPAddress.TryParse(ipStr, out addr) || addr.AddressFamily != AddressFamily.InterNetwork) return;
+
+                uint destUint = IpToUint(addr);
+                byte[] macBytes = new byte[6];
+                uint macLen = 6;
+                long t0 = Stopwatch.GetTimestamp();
+                int rc = SendARP(destUint, srcUint, macBytes, ref macLen);
+                double rttMs = Math.Round(((Stopwatch.GetTimestamp() - t0) * 1000.0) / Stopwatch.Frequency, 2);
+
+                if (rc == 0 && macLen == 6)
                 {
-                    sem.Wait();
-                    try
+                    string mac = FormatMac(macBytes);
+                    if (mac != "00:00:00:00:00:00")
                     {
-                        IPAddress addr;
-                        if (!IPAddress.TryParse(ipStr, out addr) || addr.AddressFamily != AddressFamily.InterNetwork) return;
-
-                        uint destUint = IpToUint(addr);
-                        byte[] macBytes = new byte[6];
-                        uint macLen = 6;
-                        long t0 = Stopwatch.GetTimestamp();
-                        int rc = SendARP(destUint, srcUint, macBytes, ref macLen);
-                        double rttMs = Math.Round(((Stopwatch.GetTimestamp() - t0) * 1000.0) / Stopwatch.Frequency, 2);
-
-                        if (rc == 0 && macLen == 6)
+                        lock (foundLock)
                         {
-                            string mac = FormatMac(macBytes);
-                            if (mac != "00:00:00:00:00:00")
+                            found.Add(new Dictionary<string, object>
                             {
-                                lock (foundLock)
-                                {
-                                    found.Add(new Dictionary<string, object>
-                                    {
-                                        { "ip", ipStr },
-                                        { "mac", mac },
-                                        { "rttMs", rttMs }
-                                    });
-                                }
-                            }
+                                { "ip", ipStr },
+                                { "mac", mac },
+                                { "rttMs", rttMs }
+                            });
                         }
                     }
-                    finally
-                    {
-                        sem.Release();
-                    }
-                });
-            }
+                }
+            });
 
-            Task.WaitAll(tasks);
-            sem.Dispose();
             return found;
         }
 
@@ -890,30 +928,24 @@ namespace Orb.Native
 
             string resolved = destAddr.ToString();
             var rawHops = new Dictionary<string, object>[maxHops];
-            var tasks = new Task[maxHops];
-
-            for (int h = 1; h <= maxHops; h++)
+            // One thread per hop: each waits its turn (18 ms apart) and then for its reply.
+            RunBounded(maxHops, maxHops, i =>
             {
-                int ttl = h;
-                tasks[h - 1] = Task.Run(() =>
+                int ttl = i + 1;
+                if (ttl > 1) Thread.Sleep((ttl - 1) * 18);
+                var res = ExecuteSinglePing(resolved, sourceIp, timeoutMs, payloadSize, ttl, false, 0);
+                string responder = res["responderIp"] as string;
+                bool reachedDest = ((bool)res["alive"]) || (responder == resolved);
+                rawHops[ttl - 1] = new Dictionary<string, object>
                 {
-                    if (ttl > 1) Thread.Sleep((ttl - 1) * 18);
-                    var res = ExecuteSinglePing(resolved, sourceIp, timeoutMs, payloadSize, ttl, false, 0);
-                    string responder = res["responderIp"] as string;
-                    bool reachedDest = ((bool)res["alive"]) || (responder == resolved);
-                    rawHops[ttl - 1] = new Dictionary<string, object>
-                    {
-                        { "hop", ttl },
-                        { "ip", responder },
-                        { "rttMs", res["rttMs"] },
-                        { "status", res["status"] },
-                        { "responderTtl", res["responderTtl"] },
-                        { "reached", reachedDest }
-                    };
-                });
-            }
-
-            Task.WaitAll(tasks);
+                    { "hop", ttl },
+                    { "ip", responder },
+                    { "rttMs", res["rttMs"] },
+                    { "status", res["status"] },
+                    { "responderTtl", res["responderTtl"] },
+                    { "reached", reachedDest }
+                };
+            });
 
             // Trim trailing hops after reaching destination (or trailing timeouts beyond last responsive hop + 2)
             int cutIndex = maxHops - 1;
