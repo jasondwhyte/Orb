@@ -18,6 +18,7 @@ import { isValidIpv4, isValidIpv6, parseCidr } from './cidr';
 
 export const MAX_NAME_LENGTH = 80;
 export const MAX_CUSTOM_TARGETS = 512;
+export const MAX_SCAN_PORTS = 1024;
 
 const NETWORK_KINDS: NetworkKind[] = ['local', 'vpn', 'virtual', 'wan', 'custom'];
 const PROBE_MODES: ProbeMode[] = ['icmp', 'tcp', 'http', 'dns'];
@@ -324,7 +325,12 @@ export function validateDiscoveryOptions(value: unknown): Partial<DiscoveryOptio
     if (!PORT_PRESET_IDS.includes(raw.portPreset as (typeof PORT_PRESET_IDS)[number])) fail('Port list is not recognised');
     out.portPreset = raw.portPreset as DiscoveryOptions['portPreset'];
   }
-  if (raw.customPorts !== undefined) out.customPorts = validatePortList(raw.customPorts) ?? [];
+  if (raw.customPorts !== undefined) {
+    // The Lab sends its whole port box with every sweep, whichever port list is chosen, so a long one is cut to
+    // what one scan takes rather than refused.
+    const ports = Array.isArray(raw.customPorts) ? raw.customPorts.slice(0, MAX_SCAN_PORTS) : raw.customPorts;
+    out.customPorts = validatePortList(ports) ?? [];
+  }
   if (raw.icmpTimeoutMs !== undefined) out.icmpTimeoutMs = clampedInt(raw.icmpTimeoutMs, 'Ping timeout (ms)', 50, 15_000);
   if (raw.icmpPayloadSize !== undefined) out.icmpPayloadSize = clampedInt(raw.icmpPayloadSize, 'Ping payload size', 0, 65_000);
   if (raw.icmpTtl !== undefined) out.icmpTtl = clampedInt(raw.icmpTtl, 'Ping TTL', 1, 255);
@@ -492,7 +498,7 @@ export function validateProbeUrl(value: unknown): string {
 export function validatePortList(value: unknown): number[] | undefined {
   if (value === undefined || value === null) return undefined;
   if (!Array.isArray(value)) fail('Ports must be a list');
-  if (value.length > 1024) fail('Scan at most 1024 ports at a time');
+  if (value.length > MAX_SCAN_PORTS) fail(`Scan at most ${MAX_SCAN_PORTS} ports at a time`);
   return [...new Set(value.map((p) => intInRange(p, 'Port', 1, 65_535)))];
 }
 

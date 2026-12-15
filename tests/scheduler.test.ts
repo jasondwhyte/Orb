@@ -82,12 +82,16 @@ describe('MonitorScheduler + alert rules (fake engine, fake clock)', () => {
     await vi.advanceTimersByTimeAsync(40_000);
     expect(failing).toHaveBeenCalled();
     expect(h.observatory.getHost(id)!.status).toBe('online');
-    const sentWhileFailing = h.observatory.getHost(id)!.stats.sent;
-    expect(sentWhileFailing).toBeGreaterThan(20);
+    expect(h.observatory.getHost(id)!.stats.sent).toBeGreaterThan(20);
 
+    // Nothing new is probed from here, so only a retry of what failed can bring the saved copy up to date.
+    h.scheduler.setPaused(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const sent = h.observatory.getHost(id)!.stats.sent;
+    expect(h.db.loadHosts().find((x) => x.id === id)!.stats.sent).toBeLessThan(sent);
     failing.mockImplementation(saveHost);
-    await vi.advanceTimersByTimeAsync(40_000);
-    expect(h.db.loadHosts().find((x) => x.id === id)!.stats.sent).toBeGreaterThanOrEqual(sentWhileFailing);
+    h.scheduler.stop(); // closing Orb flushes what is still unsaved
+    expect(h.db.loadHosts().find((x) => x.id === id)!.stats.sent).toBe(sent);
   });
 
   it('alerts once per outage instead of every cooldown, and once on recovery', async () => {

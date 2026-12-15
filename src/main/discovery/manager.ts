@@ -288,10 +288,12 @@ export class ObservatoryManager {
       const firstRead = !this.adaptersRead;
       this.adaptersRead = true;
       if (signature !== this.adapterSignature || firstRead) {
-        this.adapterSignature = signature;
-        // initialize() syncs after its own first read, so only later reads trigger a sync here.
-        if (this.initialized && !this.syncing) {
-          void this.syncSystemNetworks();
+        // A change that lands while a sync is running is left unrecorded, so the next read (two seconds on)
+        // sees it again and syncs: recording it here would lose it until the adapters changed once more.
+        if (!(this.initialized && this.syncing)) {
+          this.adapterSignature = signature;
+          // initialize() syncs after its own first read, so only later reads trigger a sync here.
+          if (this.initialized) void this.syncSystemNetworks();
         }
       }
       return fresh;

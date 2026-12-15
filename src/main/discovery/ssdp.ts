@@ -44,6 +44,7 @@ export function fetchXmlMetadata(
 ): Promise<{ friendlyName?: string; manufacturer?: string; modelName?: string }> {
   return new Promise((done) => {
     let cancelDeadline = () => {};
+    let replied = false;
     const resolve = (value: { friendlyName?: string; manufacturer?: string; modelName?: string }) => {
       cancelDeadline();
       done(value);
@@ -63,6 +64,7 @@ export function fetchXmlMetadata(
           timeout: 1200,
         },
         (res) => {
+          replied = true;
           void readBodyPrefix(res, 32768).then((data) => {
             req.destroy();
             resolve({
@@ -81,6 +83,10 @@ export function fetchXmlMetadata(
         resolve({});
       });
       req.on('error', () => resolve({}));
+      // Node ends a request without a reply, an error or a timeout when a device answers "101 Switching Protocols".
+      req.on('close', () => {
+        if (!replied) resolve({});
+      });
     } catch {
       resolve({});
     }

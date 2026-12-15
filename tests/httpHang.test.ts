@@ -98,6 +98,24 @@ describe('HTTP responses that never finish', () => {
     expect(info.httpStatus).toBe(200);
   });
 
+  it('nothing waits on a device that answers a plain request with "101 Switching Protocols"', async () => {
+    // Node drops such a connection with no reply, error or timeout event; only the request closing says so.
+    const raw = (await import('node:net')).createServer((sock) => {
+      sock.on('error', () => {});
+      sock.once('data', () => sock.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'));
+    });
+    const port = await new Promise<number>((resolve) => raw.listen(0, '127.0.0.1', () => resolve((raw.address() as net.AddressInfo).port)));
+    try {
+      const res = await within(4000, probeHttpTiming(`http://127.0.0.1:${port}/`, 500));
+      expect(res.ok).toBe(false);
+      const info: PortServiceInfo = { port, protocol: 'tcp', service: 'HTTP', open: true };
+      await within(4000, inspectHttpAndTls('127.0.0.1', info, { http: true, tls: false }));
+      await expect(within(4000, fetchXmlMetadata(`http://127.0.0.1:${port}/d.xml`, '127.0.0.1'))).resolves.toEqual({});
+    } finally {
+      await new Promise<void>((resolve) => raw.close(() => resolve()));
+    }
+  });
+
   it('reading a UPnP description finishes when the device streams forever or drops the connection', async () => {
     let port = await listen((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/xml' });

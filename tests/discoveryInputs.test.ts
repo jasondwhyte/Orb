@@ -50,8 +50,8 @@ describe('sweep options and settings from the window', () => {
         icmpTtl: 64.4,
         concurrency: 5000,
         sourceIp: '192.168.1.5',
-        __proto__: { polluted: true },
         somethingElse: 'x',
+        ...JSON.parse('{"__proto__":{"polluted":true},"constructor":1}'),
       }),
     ).toEqual({
       profile: 'deep',
@@ -66,6 +66,9 @@ describe('sweep options and settings from the window', () => {
       sourceIp: '192.168.1.5',
     });
     expect(validateDiscoveryOptions(undefined)).toEqual({});
+    // The Lab's port box has no length limit and is sent with every sweep.
+    const many = Array.from({ length: 3000 }, (_, i) => i + 1);
+    expect(validateDiscoveryOptions({ customPorts: many }).customPorts).toHaveLength(1024);
     expect(() => validateDiscoveryOptions('all')).toThrow(/Sweep options/);
     expect(() => validateDiscoveryOptions({ profile: 'everything' })).toThrow(/profile/);
     // An unknown port list used to reach the sweep and fail it halfway through.

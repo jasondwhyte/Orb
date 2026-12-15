@@ -89,6 +89,7 @@ export async function probeHttpTiming(urlInput: string, timeoutMs = 4000, expect
     let tlsValidTo: string | undefined;
     let tlsDaysRemaining: number | undefined;
     let settled = false;
+    let replied = false;
 
     const ms = (a: bigint, b: bigint) => Math.max(0, Math.round((Number(b - a) / 1e6) * 100) / 100);
 
@@ -114,6 +115,7 @@ export async function probeHttpTiming(urlInput: string, timeoutMs = 4000, expect
       },
       (res) => {
         tFirstByte = process.hrtime.bigint();
+        replied = true;
         // The reply has started, so the limit on getting one no longer applies. A page that goes quiet is still
         // a timeout (the socket's own). One that keeps arriving, like a video stream, is cut off at the size
         // limit or a little after the timeout, and reported by its status.
@@ -190,6 +192,23 @@ export async function probeHttpTiming(urlInput: string, timeoutMs = 4000, expect
         ttfbMs: 0,
         totalMs: ms(t0, process.hrtime.bigint()),
         error: 'TimedOut',
+      });
+    });
+
+    // A request can end with no reply, no error and no timeout: Node drops the connection without a word when a
+    // device answers a plain GET with "101 Switching Protocols". Once a reply has started, reading it settles.
+    req.on('close', () => {
+      if (replied) return;
+      cancelDeadline();
+      finish({
+        url: normalizedUrl,
+        ok: false,
+        dnsMs: ms(t0, tDns),
+        tcpMs: ms(tDns, tConnect),
+        tlsMs: 0,
+        ttfbMs: 0,
+        totalMs: ms(t0, process.hrtime.bigint()),
+        error: 'No HTTP reply',
       });
     });
 

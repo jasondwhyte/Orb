@@ -199,6 +199,7 @@ export async function inspectHttpAndTls(ip: string, portInfo: PortServiceInfo, k
       done();
     };
     const mod = isTls ? https : http;
+    let replied = false;
     const req = mod.request(
       {
         host: ip,
@@ -210,6 +211,7 @@ export async function inspectHttpAndTls(ip: string, portInfo: PortServiceInfo, k
         headers: { 'User-Agent': 'Orb-Network-Observatory/1.0', Connection: 'close' },
       },
       (res) => {
+        replied = true;
         portInfo.httpStatus = res.statusCode;
         const srv = res.headers.server;
         if (typeof srv === 'string') portInfo.httpServer = srv.slice(0, 80);
@@ -233,6 +235,10 @@ export async function inspectHttpAndTls(ip: string, portInfo: PortServiceInfo, k
       resolve();
     });
     req.on('error', () => resolve());
+    // Node ends a request without a reply, an error or a timeout when a device answers "101 Switching Protocols".
+    req.on('close', () => {
+      if (!replied) resolve();
+    });
     req.end();
   });
 }

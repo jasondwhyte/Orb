@@ -409,7 +409,7 @@ export class MonitorScheduler {
         try {
           if (h) this.db.saveHost(h);
         } catch {
-          break;
+          continue;
         }
         this.dirtyHosts.delete(id);
       }
