@@ -255,9 +255,20 @@ namespace Orb.Native
 
         private static Dictionary<string, object> CmdHealth()
         {
+            // Memory this process has asked Windows to back (its commit charge), and its threads: a thread's stack
+            // counts towards the first, so these two show what a wide sweep costs while it runs.
+            long committed;
+            int threads;
+            using (var self = Process.GetCurrentProcess())
+            {
+                committed = self.PrivateMemorySize64;
+                threads = self.Threads.Count;
+            }
             return new Dictionary<string, object>
             {
                 { "version", "0.1.0" },
+                { "committedBytes", committed },
+                { "threads", threads },
                 { "pid", Process.GetCurrentProcess().Id },
                 { "hostname", Environment.MachineName },
                 { "os", Environment.OSVersion.VersionString },

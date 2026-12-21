@@ -126,6 +126,36 @@ describe.skipIf(process.platform !== 'win32' || !fs.existsSync(ENGINE_EXE))('Nat
     await askDuringSweep(256, 256);
   }, 60_000);
 
+  it('keeps its memory small while 256 pings wait at once', async () => {
+    // Windows once ended the engine with a "System Error" box: "A new guard page for the stack cannot be
+    // created". That means a thread could not get the next page of its stack, which happens when the PC is out
+    // of memory. The widest sweep runs 256 pings at once, each on a thread: measured on Windows CI that costs
+    // about 15 MB. This keeps it from growing to the hundreds of megabytes it would be if every thread claimed
+    // its whole stack up front.
+    const before = await bridge.health();
+    const sweepStarted = Date.now();
+    let sweepMs = 0;
+    const sweep = bridge.pingBatch({ targets: silentAddresses(256), timeoutMs: 1500, concurrency: 256 }).then((r) => {
+      sweepMs = Date.now() - sweepStarted;
+      return r;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const during = await bridge.health();
+    const sweepStillRunning = sweepMs === 0;
+    await sweep;
+
+    const mb = (bytes: number) => Math.round(bytes / 1024 / 1024);
+    console.log(
+      `engine before the sweep: ${mb(before.committedBytes)} MB, ${before.threads} threads; ` +
+        `400 ms into it: ${mb(during.committedBytes)} MB, ${during.threads} threads`,
+    );
+    // If the runner's network refuses these addresses outright, the sweep is over too soon to show anything.
+    if (sweepStillRunning) {
+      expect(during.threads).toBeGreaterThanOrEqual(256);
+      expect(mb(during.committedBytes - before.committedBytes)).toBeLessThan(96);
+    }
+  }, 60_000);
+
   it('returns every result of a batch larger than its concurrency, each with its own id', async () => {
     const specs = Array.from({ length: 150 }, (_, i) => ({ id: `h${i}`, target: i % 2 === 0 ? '127.0.0.1' : '::1', timeoutMs: 1000 }));
     const results = await bridge.pingBatch({ targets: specs, concurrency: 8 });
