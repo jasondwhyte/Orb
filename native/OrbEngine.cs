@@ -109,18 +109,6 @@ namespace Orb.Native
         [DllImport("iphlpapi.dll")]
         private static extern void FreeMibTable(IntPtr memory);
 
-        [DllImport("kernel32.dll")]
-        private static extern uint SetErrorMode(uint mode);
-
-        [DllImport("kernel32.dll")]
-        private static extern uint GetErrorMode();
-
-        // The error mode the engine was started with, which it inherits from the process that started it.
-        private static uint StartErrorMode;
-
-        private const uint SEM_FAILCRITICALERRORS = 0x0001;
-        private const uint SEM_NOGPFAULTERRORBOX = 0x0002;
-
         private const ushort AF_UNSPEC = 0;
         private const ushort AF_INET = 2;
         private const ushort AF_INET6 = 23;
@@ -134,16 +122,6 @@ namespace Orb.Native
         {
             Console.InputEncoding = new UTF8Encoding(false);
             Console.OutputEncoding = new UTF8Encoding(false);
-
-            // The engine has no window and nobody watching it. If Windows has to end it (it did once, with "A new
-            // guard page for the stack cannot be created", on a PC short of memory), an error box would hold the
-            // dead process open until someone clicked OK, and Orb only starts a new engine once the old one is gone.
-            try
-            {
-                StartErrorMode = GetErrorMode();
-                SetErrorMode(StartErrorMode | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-            }
-            catch { }
 
             // Threads ready for request handlers and small batches, without the pool's slow ramp-up
             ThreadPool.SetMinThreads(128, 128);
@@ -291,8 +269,6 @@ namespace Orb.Native
                 { "version", "0.1.0" },
                 { "committedBytes", committed },
                 { "threads", threads },
-                { "errorMode", (long)GetErrorMode() },
-                { "startErrorMode", (long)StartErrorMode },
                 { "pid", Process.GetCurrentProcess().Id },
                 { "hostname", Environment.MachineName },
                 { "os", Environment.OSVersion.VersionString },
