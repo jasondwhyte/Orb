@@ -155,7 +155,7 @@ describe.skipIf(process.platform !== 'win32' || !fs.existsSync(ENGINE_EXE))('Nat
     }
   }, 60_000);
 
-  it('returns every result of a batch larger than its concurrency, each with its own id, async () => {
+  it('returns every result of a batch larger than its concurrency, each with its own id', async () => {
     const specs = Array.from({ length: 150 }, (_, i) => ({ id: `h${i}`, target: i % 2 === 0 ? '127.0.0.1' : '::1', timeoutMs: 1000 }));
     const results = await bridge.pingBatch({ targets: specs, concurrency: 8 });
     expect(results.map((r) => r.id)).toEqual(specs.map((s) => s.id));
