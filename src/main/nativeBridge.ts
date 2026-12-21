@@ -27,6 +27,20 @@ export interface TraceStepRaw {
 
 const RESPAWN_MIN_INTERVAL_MS = 2000;
 
+/**
+ * Names the Windows exit codes that mean the PC ran out of memory under the engine, so the status line says
+ * what to look at instead of a ten-digit number.
+ */
+export function describeExitCode(code: number | null): string {
+  // Node reports NTSTATUS exit codes as unsigned 32-bit numbers.
+  const status = code === null ? null : code >>> 0;
+  // STATUS_STACK_OVERFLOW, and the same thing as .NET reports it: with no runaway recursion in the engine, a
+  // thread could not get the next page of its stack.
+  if (status === 0xc00000fd || status === 0x800703e9) return `code ${code}, stack overflow: Windows was most likely out of memory`;
+  if (status === 0xc0000017) return `code ${code}, out of memory`;
+  return `code ${code}`;
+}
+
 export interface NativeEngineStatus {
   ok: boolean;
   error?: string;
@@ -174,7 +188,7 @@ export class NativeBridge {
       this.teardown(proc);
       if (this.shuttingDown) return;
       const detail = this.stderrTail.trim().split(/\r?\n/).slice(-1)[0];
-      const reason = `Native engine exited unexpectedly (${signal || `code ${code}`})${detail ? `: ${detail.slice(0, 200)}` : ''}`;
+      const reason = `Native engine exited unexpectedly (${signal || describeExitCode(code)})${detail ? `: ${detail.slice(0, 200)}` : ''}`;
       this.rejectAll(reason);
       this.setStatus({ ok: false, error: `${reason}. Orb will restart it automatically.` });
     });
@@ -243,6 +257,8 @@ export class NativeBridge {
     /** Memory the engine has asked Windows to back, thread stacks included. */
     committedBytes: number;
     threads: number;
+    /** Windows error-mode flags of the engine process (SEM_*). */
+    errorMode: number;
   }> {
     return this.call('health', {}, 5000);
   }

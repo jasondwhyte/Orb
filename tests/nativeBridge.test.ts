@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import path from 'node:path';
-import { NativeBridge, type NativeEngineStatus } from '../src/main/nativeBridge';
+import { NativeBridge, describeExitCode, type NativeEngineStatus } from '../src/main/nativeBridge';
 
 const FAKE_ENGINE = path.resolve(__dirname, 'fixtures/fake-engine.cjs');
 
@@ -62,6 +62,16 @@ describe('NativeBridge lifecycle and failure handling', () => {
     expect(b.getStatus().ok).toBe(false);
     // Respawn is rate-limited so a broken engine cannot spin.
     await expect(b.health()).rejects.toThrow(/exited unexpectedly/);
+  });
+
+  it('names the exit codes Windows uses when the engine runs out of memory', () => {
+    // 0xC00000FD: "A new guard page for the stack cannot be created".
+    expect(describeExitCode(3221225725)).toMatch(/stack overflow: Windows was most likely out of memory/);
+    expect(describeExitCode(-1073741571)).toMatch(/stack overflow/);
+    expect(describeExitCode(0x800703e9)).toMatch(/stack overflow/);
+    expect(describeExitCode(0xc0000017)).toBe('code 3221225495, out of memory');
+    expect(describeExitCode(1)).toBe('code 1');
+    expect(describeExitCode(null)).toBe('code null');
   });
 
   it('times out calls the engine never answers', async () => {

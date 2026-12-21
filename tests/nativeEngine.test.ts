@@ -126,11 +126,21 @@ describe.skipIf(process.platform !== 'win32' || !fs.existsSync(ENGINE_EXE))('Nat
     await askDuringSweep(256, 256);
   }, 60_000);
 
+  it('turns off the Windows error boxes that would hold a dead engine open', async () => {
+    // Windows once ended the engine with a "System Error" box: "A new guard page for the stack cannot be
+    // created". Until someone clicked OK the process was still there, so Orb did not start a new one.
+    const SEM_FAILCRITICALERRORS = 0x1;
+    const SEM_NOGPFAULTERRORBOX = 0x2;
+    const h = await bridge.health();
+    expect(h.errorMode & SEM_FAILCRITICALERRORS).toBe(SEM_FAILCRITICALERRORS);
+    expect(h.errorMode & SEM_NOGPFAULTERRORBOX).toBe(SEM_NOGPFAULTERRORBOX);
+  });
+
   it('keeps its memory small while 256 pings wait at once', async () => {
-    // Windows closed the engine with "A new guard page for the stack cannot be created" on a PC that was short
-    // of memory: a thread could not get the next page of its stack. The widest sweep runs 256 pings at once,
-    // each on a thread, and a thread whose whole stack is claimed up front makes that sweep cost hundreds of
-    // megabytes at a stroke, again for every 256 addresses.
+    // That error means a thread could not get the next page of its stack, which happens when the PC is out of
+    // memory. The widest sweep runs 256 pings at once, each on a thread: measured on Windows CI that costs about
+    // 15 MB. This keeps it from growing to the hundreds of megabytes it would be if every thread claimed its
+    // whole stack up front.
     const before = await bridge.health();
     const sweepStarted = Date.now();
     let sweepMs = 0;
