@@ -233,7 +233,17 @@ export class NativeBridge {
     });
   }
 
-  public health(): Promise<{ version: string; pid: number; hostname: string; os: string; is64Bit: boolean; uptimeMs: number }> {
+  public health(): Promise<{
+    version: string;
+    pid: number;
+    hostname: string;
+    os: string;
+    is64Bit: boolean;
+    uptimeMs: number;
+    /** Memory the engine has asked Windows to back, thread stacks included. */
+    committedBytes: number;
+    threads: number;
+  }> {
     return this.call('health', {}, 5000);
   }
 
