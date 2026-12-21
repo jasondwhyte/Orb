@@ -132,6 +132,7 @@ describe.skipIf(process.platform !== 'win32' || !fs.existsSync(ENGINE_EXE))('Nat
     const SEM_FAILCRITICALERRORS = 0x1;
     const SEM_NOGPFAULTERRORBOX = 0x2;
     const h = await bridge.health();
+    console.log(`engine error mode: started with 0x${h.startErrorMode.toString(16)}, now 0x${h.errorMode.toString(16)}`);
     expect(h.errorMode & SEM_FAILCRITICALERRORS).toBe(SEM_FAILCRITICALERRORS);
     expect(h.errorMode & SEM_NOGPFAULTERRORBOX).toBe(SEM_NOGPFAULTERRORBOX);
   });

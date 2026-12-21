@@ -259,6 +259,8 @@ export class NativeBridge {
     threads: number;
     /** Windows error-mode flags of the engine process (SEM_*). */
     errorMode: number;
+    /** The flags it was started with, inherited from the process that started it. */
+    startErrorMode: number;
   }> {
     return this.call('health', {}, 5000);
   }

@@ -115,6 +115,9 @@ namespace Orb.Native
         [DllImport("kernel32.dll")]
         private static extern uint GetErrorMode();
 
+        // The error mode the engine was started with, which it inherits from the process that started it.
+        private static uint StartErrorMode;
+
         private const uint SEM_FAILCRITICALERRORS = 0x0001;
         private const uint SEM_NOGPFAULTERRORBOX = 0x0002;
 
@@ -137,7 +140,8 @@ namespace Orb.Native
             // dead process open until someone clicked OK, and Orb only starts a new engine once the old one is gone.
             try
             {
-                SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+                StartErrorMode = GetErrorMode();
+                SetErrorMode(StartErrorMode | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
             }
             catch { }
 
@@ -288,6 +292,7 @@ namespace Orb.Native
                 { "committedBytes", committed },
                 { "threads", threads },
                 { "errorMode", (long)GetErrorMode() },
+                { "startErrorMode", (long)StartErrorMode },
                 { "pid", Process.GetCurrentProcess().Id },
                 { "hostname", Environment.MachineName },
                 { "os", Environment.OSVersion.VersionString },
